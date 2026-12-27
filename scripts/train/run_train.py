@@ -137,9 +137,9 @@ def run_stage(paths, logger):
             logger.info("Step %d | loss=%.4f | lr=%.2e | grad=%.2f", step, loss, lr, grad_norm)
             mlflow.log_metrics({"train_loss": loss, "lr": lr, "grad_norm": grad_norm}, step=step)
 
-    def save(step, loss, is_best=False):
+    def save(step, loss):
         save_checkpoint(model, optimizer, step, loss, checkpoint_dir,
-                        is_best=is_best, config_hash=config_hash)
+                        config_hash=config_hash)
         cleanup_old_checkpoints(checkpoint_dir, keep_last=KEEP_CHECKPOINTS)
 
     def evaluate(step):
@@ -180,17 +180,30 @@ def run_stage(paths, logger):
     )
     if start_step < cfg.max_steps:  # финальное состояние тоже участвует в усреднении
         save(results["total_steps"] - 1, results["final_loss"])
+
+    # Выбор весов после обучения: среднее и каждый из последних чекпоинтов сравниваются на val
+    averaged, used_steps = average_checkpoints(checkpoint_dir, config_hash, keep_last=KEEP_CHECKPOINTS)
+    model.load_state_dict(averaged)
+    scores = {"average": evaluate(results["total_steps"])}
+    for step in used_steps:
+        load_checkpoint(checkpoint_dir, step, model)
+        scores[f"step_{step}"] = evaluate(step)
+    best = min(scores, key=scores.get)
+    if best == "average":
+        model.load_state_dict(averaged)
+    else:
+        load_checkpoint(checkpoint_dir, int(best.removeprefix("step_")), model)
+    logger.info("Лучшие веса: %s (val=%.4f)", best, scores[best])
     mlflow.end_run()
 
-    state, used_steps = average_checkpoints(checkpoint_dir, config_hash, keep_last=KEEP_CHECKPOINTS)
-    model.to("cpu").load_state_dict(state)
+    model.to("cpu")
     output = save_model_package(model, config.model, paths.model_file(), tokenizer)
-    logger.info("Модель (среднее по шагам %s) -> %s", used_steps, output)
+    logger.info("Модель (%s) -> %s", best, output)
 
     metrics = {
         "total_steps": results["total_steps"], "total_tokens": results["total_tokens"],
         "final_loss": results["final_loss"], "best_val_loss": results["best_val_loss"],
-        "averaged_steps": used_steps,
+        "averaged_steps": used_steps, "selected": best, "val_by_candidate": scores,
     }
     return inputs, {"model": output}, metrics
 

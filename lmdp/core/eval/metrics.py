@@ -3,6 +3,7 @@ import math
 import numpy as np
 from pathlib import Path
 from lmdp.monitoring.logger import get_logger
+from lmdp.monitoring.progress import progress_bar
 
 logger = get_logger(__name__)
 
@@ -29,7 +30,7 @@ def compute_perplexity(
     
     num_to_process = num_windows if max_batches is None else min(num_windows, max_batches * batch_size)
     
-    for i in range(0, num_to_process, batch_size):
+    for i in progress_bar(range(0, num_to_process, batch_size), desc="Perplexity (батчи)"):
         batch_windows = []
         for j in range(batch_size):
             if i + j >= num_to_process:
@@ -55,9 +56,6 @@ def compute_perplexity(
         total_loss += loss.item()
         total_tokens += (labels != -100).sum().item()
         
-        if i % (batch_size * 10) == 0:
-            logger.info("  Обработано окон: %d / %d", i, num_to_process)
-            
     avg_loss = total_loss / total_tokens if total_tokens > 0 else 0.0
     perplexity = math.exp(avg_loss)
     

@@ -79,6 +79,8 @@ class GroupedQueryAttention(nn.Module):
             q = self.rope(q)
             k = self.rope(k)
 
+        q, k = q.to(v.dtype), k.to(v.dtype)
+
         # --- 4. Расширение K/V под число Q-голов ---
         # repeats = H / KV — сколько Q-голов делят одну пару K/V.
         # repeat_interleave (а не repeat) — копии идут подряд:

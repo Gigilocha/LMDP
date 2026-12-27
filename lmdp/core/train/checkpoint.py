@@ -19,7 +19,6 @@ def save_checkpoint(
     step: int,
     loss: float,
     checkpoint_dir: Path,
-    is_best: bool = False,
     config_hash: str | None = None,
 ) -> None:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -34,11 +33,6 @@ def save_checkpoint(
 
     # Обычный чекпоинт с номером шага
     torch.save(checkpoint, checkpoint_dir / f"checkpoint_step_{step}.pt")
-
-    # Если это лучший — сохраняем отдельно как checkpoint_best.pt
-    if is_best:
-        torch.save(checkpoint, checkpoint_dir / "checkpoint_best.pt")
-        logger.info("🏆 Сохранен лучший чекпоинт (шаг %d, loss=%.4f)", step, loss)
 
 
 # Загрузка чекпоинта
@@ -69,12 +63,6 @@ def find_latest_checkpoint(checkpoint_dir: Path) -> int | None:
 
     steps = [int(p.stem.split("_")[-1]) for p in checkpoint_files]
     return max(steps)
-
-
-# Возвращает путь к лучшему чекпоинту (checkpoint_best.pt), если он есть.
-def find_best_checkpoint(checkpoint_dir: Path) -> Path | None:
-    best_path = checkpoint_dir / "checkpoint_best.pt"
-    return best_path if best_path.exists() else None
 
 
 # Удаляет старые чекпоинты, оставляя keep_last последних (по номеру шага).

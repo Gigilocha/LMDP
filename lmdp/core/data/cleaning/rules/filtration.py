@@ -1,3 +1,4 @@
+from lmdp.core.data.cleaning.rules.comments import is_known_letter
 from typing import Callable
 
 from lmdp.core.data.cleaning.rules.models.lang_detection import detect
@@ -65,8 +66,8 @@ def code_quality(
     if not text:
         return None
         
-    # 1. Доля ASCII (латиница, цифры, базовая пунктуация)
-    ascii_count = sum(1 for c in text if c.isascii())
+    # 1. Доля ASCII, латиницы и кириллицы: русские комментарии не должны выкидывать файл
+    ascii_count = sum(1 for c in text if is_known_letter(c))
     if (ascii_count / len(text)) < min_ascii_ratio:
         return None
         

@@ -1,10 +1,15 @@
 """Итоговый манифест шага: единственное, что читает оркестратор."""
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+# Каждый шаг это отдельный процесс, поэтому время считается от его запуска
+_STARTED = time.monotonic()
 
 
 class Manifest(BaseModel):
@@ -15,6 +20,7 @@ class Manifest(BaseModel):
     status: Literal["completed", "failed"]
     config_hash: str = ""
     finished_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    duration_seconds: float | None = None
     inputs: dict[str, Path] = {}
     outputs: dict[str, Path] = {}
     metrics: dict[str, Any] = {}
@@ -40,4 +46,5 @@ class Manifest(BaseModel):
 
 def write_final_manifest(path: Path, **fields) -> None:
     fields = {k: v for k, v in fields.items() if v is not None}
-    Manifest(config_hash=os.environ.get("LMDP_CONFIG_HASH", ""), **fields).save(path)
+    Manifest(config_hash=os.environ.get("LMDP_CONFIG_HASH", ""),
+             duration_seconds=round(time.monotonic() - _STARTED, 1), **fields).save(path)

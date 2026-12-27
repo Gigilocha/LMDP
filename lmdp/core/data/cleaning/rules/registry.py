@@ -17,6 +17,7 @@ from lmdp.core.data.cleaning.rules.normalization import (
     space_nl,
     newlines
 )
+from lmdp.core.data.cleaning.rules.comments import foreign_comments
 from lmdp.core.data.cleaning.rules.filtration import (
     quality,
     code_quality,
@@ -62,6 +63,7 @@ REGISTRY: dict[str, Callable[..., Rule]] = {
     "collapse_repeats":    lambda max_run=3: partial(collapse_repeats, max_run=max_run),
     "quality":             lambda **kw: partial(quality, **kw),
     "code_quality":        lambda **kw: partial(code_quality, **kw),
+    "foreign_comments":    lambda **kw: partial(foreign_comments, **kw),
 
     # language_id: expected_lang подставит Cleaner, остальное — из YAML
     "language_id":         lambda **kw: partial(language_id, **kw),
@@ -74,6 +76,7 @@ REGISTRY_ORDER: list[str] = [
     "fix_encoding", 
     "unicode_nfc", 
     "strip_control", 
+    "foreign_comments",
     "code_quality",
     "strip_html", 
     "spacelike", 

@@ -57,7 +57,7 @@ def run_training_loop(
         avg_metrics = {k: v / grad_accum_steps for k, v in accumulated_metrics.items()}
         
         last_loss = avg_loss
-        total_tokens_processed += int(avg_metrics.get("tokens", 0))
+        total_tokens_processed += int(accumulated_metrics.get("tokens", 0))  # сумма по всем микро-шагам
         
         # 3. Clip и Step
         grad_norm = torch.nn.utils.clip_grad_norm_(
@@ -77,11 +77,10 @@ def run_training_loop(
         if eval_fn is not None and step % eval_interval == 0 and step > 0:
             val_loss = eval_fn(step)
             
-            # Best checkpoint (сохраняем отдельно при улучшении)
+            # Здесь только следим за val для ранней остановки, веса выбираются после обучения
             if val_loss is not None and val_loss < best_val_loss:
                 best_val_loss = val_loss
                 no_improve = 0
-                checkpoint_fn(step, val_loss, is_best=True)
             elif early_stopping_patience is not None:
                 no_improve += 1
                 if no_improve >= early_stopping_patience:

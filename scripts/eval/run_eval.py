@@ -10,6 +10,16 @@ from lmdp.settings.env import get_env_settings
 from lmdp.settings.paths import ALL_STAGES, Paths
 
 
+# Затравки для примеров генерации: код, русский, английский
+SAMPLE_PROMPTS = [
+    "def fibonacci(n):\n",
+    "Москва — это",
+    "import os\n\ndef read_file(path):\n",
+    "The main idea of machine learning is",
+    "class Stack:\n    def __init__(self):\n",
+]
+
+
 def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
     from lmdp.settings.device import resolve_device
 
@@ -55,7 +65,11 @@ def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
                 metrics[f"accuracy_{source.name}"] = result["accuracy"]
 
     if rules.generation_samples.enabled:
-        report["sample"] = generate_text(model, tokenizer, "Москва — это", config.generate, device=device).text
+        report["samples"] = []
+        for prompt in SAMPLE_PROMPTS[:rules.generation_samples.num_samples]:
+            text = generate_text(model, tokenizer, prompt, config.generate, device=device).text
+            logger.info("Промпт: %r\n%s", prompt, text)
+            report["samples"].append({"prompt": prompt, "text": text})
 
     rule = getattr(rules, "instruction_following", None)
     if rule is not None and rule.enabled:
