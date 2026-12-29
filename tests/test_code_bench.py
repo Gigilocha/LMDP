@@ -1,4 +1,4 @@
-from lmdp.core.eval.benchmarks.code_bench import function_body, humaneval_task, mbpp_task, run_code_benchmark
+from lmdp.core.eval.benchmarks.code_bench import function_body, humaneval_task, mbpp_task, run_code_benchmark, saved_results
 from lmdp.core.eval.sandbox import passes
 
 
@@ -19,3 +19,7 @@ def test_reference_solutions_pass(tmp_path):
     answers = {human.prompt: "    return a + b\n", mbpp.prompt: "    return x * x\n"}
     result = run_code_benchmark(answers.get, [human, mbpp], "local", tmp_path / "out.jsonl", "test")
     assert result == {"pass@1": 1.0, "passed": 2, "total": 2}
+    # сравнение берёт эти ответы, а не считает заново
+    assert saved_results(tmp_path / "out.jsonl", [human, mbpp]) == result
+    assert saved_results(tmp_path / "out.jsonl", [human])["total"] == 1
+    assert saved_results(tmp_path / "no.jsonl", [human]) is None

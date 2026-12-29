@@ -1,11 +1,32 @@
-"""Скачки loss и градиента: записываем, на каких документах они случились."""
+"""Скачки loss и градиента: записываем, на каких документах они случились.
+
+anomalies.jsonl для программ, anomalies.md для чтения глазами.
+Переделать старый журнал: python -m lmdp.monitoring.anomalies <путь к anomalies.jsonl>
+"""
 import json
 import statistics
-from collections import deque
+import sys
+from collections import Counter, deque
 from pathlib import Path
 from typing import Callable
 
 MIN_HISTORY = 50
+
+
+def render(record: dict) -> str:
+    """Одна аномалия: сводка по источникам, затем окна, документы столбиком."""
+    docs = [doc for window in record["windows"] for doc in window["docs"]]
+    sources = Counter(f"{d.get('language')} / {d.get('source')}" for d in docs)
+    lines = [f"## Шаг {record['step']}: {record['reason']}", "",
+             f"loss {record['loss']:.3f}, grad_norm {record['grad_norm']:.2f}", "",
+             "Документов по источникам:", ""]
+    lines += [f"- {name}: {count}" for name, count in sources.most_common()]
+    for window in record["windows"]:
+        lines += ["", f"### Окно {window['window']}", ""]
+        lines += ["- " + ", ".join(f"{key}={value}" for key, value in doc.items()) for doc in window["docs"]]
+        if window.get("text"):
+            lines += ["", "````", window["text"], "````"]
+    return "\n".join(lines) + "\n\n"
 
 
 class AnomalyLog:
@@ -36,4 +57,18 @@ class AnomalyLog:
                       "windows": [self.describe(i) for i in windows]}
             with self.path.open("a", encoding="utf-8") as file:
                 file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            with self.path.with_suffix(".md").open("a", encoding="utf-8") as file:
+                file.write(render(record))
         return reason
+
+
+def main() -> None:
+    source = Path(sys.argv[1])
+    records = [json.loads(line) for line in source.read_text(encoding="utf-8").split("\n") if line]
+    output = source.with_suffix(".md")
+    output.write_text("".join(map(render, records)), encoding="utf-8")
+    print(f"Аномалий: {len(records)} -> {output}")
+
+
+if __name__ == "__main__":
+    main()

@@ -3,40 +3,20 @@
 python -m scripts.eval.compare --experiment code_main --run 1 --models HuggingFaceTB/SmolLM2-135M
 """
 import json
-import math
 import os
 
 import torch
 
-from lmdp.core.eval.benchmarks.code_bench import load_tasks, run_code_benchmark
+from lmdp.core.eval.benchmarks.code_bench import load_tasks, run_code_benchmark, saved_results
 from lmdp.core.eval.generator import greedy_generator
+from lmdp.core.eval.holdout import build_holdout
+from lmdp.core.eval.metrics import text_bits_per_char
 from lmdp.core.eval.sandbox import check_runner
 from lmdp.core.eval.texts import read_eval_texts, save_eval_texts
-from lmdp.monitoring.progress import progress_bar
 from lmdp.settings.env import get_env_settings
 from lmdp.settings.load import load_eval_config
 from lmdp.settings.paths import Paths
 from scripts.eval.common import load, run_parser
-
-
-@torch.inference_mode()
-def bits_per_char(model, tokenizer, texts: list[dict], context: int, device: str) -> dict:
-    """Сравнимо между разными токенизаторами, в отличие от perplexity."""
-    totals: dict[str, list[float]] = {}
-    for item in progress_bar(texts, desc="bits/char"):
-        start = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
-        ids = [start] + tokenizer(item["text"], add_special_tokens=False)["input_ids"]
-        nll = 0.0
-        for i in range(0, len(ids) - 1, context - 1):  # длинный текст по окнам
-            window = torch.tensor([ids[i:i + context]], device=device)
-            output = model(window[:, :-1])
-            logits = getattr(output, "logits", output).float()
-            nll += torch.nn.functional.cross_entropy(logits[0], window[0, 1:], reduction="sum").item()
-        for key in (item["language"], "all"):
-            total = totals.setdefault(key, [0.0, 0])
-            total[0] += nll
-            total[1] += len(item["text"])
-    return {f"bpc_{k}": round(nll / math.log(2) / chars, 4) for k, (nll, chars) in totals.items()}
 
 
 def hf_generator(model, tokenizer, device: str, max_new_tokens: int):
@@ -47,6 +27,17 @@ def hf_generator(model, tokenizer, device: str, max_new_tokens: int):
         return tokenizer.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
 
     return generate
+
+
+def warn_if_broken(path, name: str) -> None:
+    """Пустые ответы почти на все задачи это поломка проверки, а не слабая модель."""
+    if not path.is_file():
+        return
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
+    empty = sum(not row["completion"].strip() for row in rows)
+    if rows and empty > 0.9 * len(rows):
+        print(f"ВНИМАНИЕ: {name}: {empty} из {len(rows)} ответов пустые, pass@1 недостоверен. "
+              f"Смотри поле raw в {path}")
 
 
 def main() -> None:
@@ -68,6 +59,7 @@ def main() -> None:
     if not texts_path.exists():
         save_eval_texts(paths.work_dir("data") / "dataset" / "val", own_tokenizer, texts_path)
     texts = read_eval_texts(texts_path)
+    holdout = build_holdout(paths.run / "holdout_texts.jsonl")
     tasks = {name: load_tasks(name, args.max_tasks) for name in rules.datasets}
 
     report = {}
@@ -84,11 +76,18 @@ def main() -> None:
             generate = hf_generator(model, tokenizer, device, rules.max_new_tokens)
         slug = name.replace("/", "__")
         report[name] = {"parameters": sum(p.numel() for p in model.parameters()),
-                        **bits_per_char(model, tokenizer, texts, context, device)}
+                        **text_bits_per_char(model, tokenizer, texts, context, device)}
+        independent = text_bits_per_char(model, tokenizer, holdout, context, device)
+        report[name] |= {f"holdout_{key}": value for key, value in independent.items()}
         for dataset, items in tasks.items():
-            result = run_code_benchmark(generate, items, args.runner,
-                                        out / f"{slug}_{dataset}.jsonl", f"{slug} {dataset}")
+            # свою модель eval уже проверил на этих задачах: второй раз не считаем
+            done = paths.run / "manifests" / args.stage / "benchmarks" / f"{dataset}.jsonl"
+            result = saved_results(done, items) if name == "own" else None
+            if result is None:
+                result = run_code_benchmark(generate, items, args.runner,
+                                            out / f"{slug}_{dataset}.jsonl", f"{slug} {dataset}")
             report[name][f"{dataset}_pass@1"] = round(result["pass@1"], 4)
+            warn_if_broken(out / f"{slug}_{dataset}.jsonl", name)
         print(name, report[name])
 
     out.mkdir(parents=True, exist_ok=True)

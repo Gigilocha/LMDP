@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from lmdp.core.losses.preference import dpo
+
 IGNORE_INDEX = -100
 
 
@@ -57,6 +59,7 @@ def dpo_train_step(
     rejected_mask: torch.Tensor,
     beta: float,
     grad_accum_steps: int = 1,
+    loss_fn=None,
 ) -> tuple[float, dict]:
     device_type = "cuda" if chosen_ids.is_cuda else "cpu"
     autocast_on = chosen_ids.is_cuda
@@ -75,7 +78,7 @@ def dpo_train_step(
     ref_diff = ref_chosen.float() - ref_rejected.float()
     dpo_logits = beta * (policy_diff - ref_diff)
 
-    loss = -F.logsigmoid(dpo_logits).mean()
+    loss = loss_fn(policy_diff, ref_diff) if loss_fn else dpo(policy_diff, ref_diff, beta)
     (loss / grad_accum_steps).backward()
 
     with torch.no_grad():
@@ -112,7 +115,7 @@ def dpo_eval_step(
         ref_rejected = sequence_logprob(ref_model, rejected_ids, rejected_labels, rejected_mask)
 
     dpo_logits = beta * ((policy_chosen.float() - policy_rejected.float()) - (ref_chosen.float() - ref_rejected.float()))
-    loss = -F.logsigmoid(dpo_logits).mean().item()
+    loss = dpo(policy_chosen.float() - policy_rejected.float(), ref_chosen.float() - ref_rejected.float(), beta).item()
     accuracy = (dpo_logits > 0).float().mean().item()
 
     policy_model.train()

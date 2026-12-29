@@ -7,10 +7,11 @@ import torch
 import torch.nn.functional as F
 
 from lmdp.core.generate.simple import sample
+from lmdp.core.losses.reinforce import grpo
 from lmdp.core.train.rlvr.verify import score
 
 
-def rlvr_train_step(model, ref_model, task, tokenizer, cfg, max_len: int, device: str):
+def rlvr_train_step(model, ref_model, task, tokenizer, cfg, max_len: int, device: str, loss_fn=None):
     stop = {tokenizer.convert_tokens_to_ids("<|assistant_end|>"), tokenizer.eos_token_id}
     tokens, generated = sample(model, task["prompt_ids"], cfg.group_size, cfg.max_new_tokens,
                                max_len, stop, cfg.temperature, device)
@@ -18,8 +19,6 @@ def rlvr_train_step(model, ref_model, task, tokenizer, cfg, max_len: int, device
     answers = [tokenizer.decode(row[start:][mask[start:]].tolist(), skip_special_tokens=True)
                for row, mask in zip(tokens, generated)]
     rewards = torch.tensor(score(answers, task), device=device)
-    spread = rewards.std()
-    advantage = (rewards - rewards.mean()) / spread if spread > 0 else torch.zeros_like(rewards)
 
     inputs, targets, valid = tokens[:, :-1], tokens[:, 1:], generated[:, 1:]
 
@@ -33,6 +32,6 @@ def rlvr_train_step(model, ref_model, task, tokenizer, cfg, max_len: int, device
     length = valid.sum(1).clamp(min=1)
     mean_logprob = (policy * valid).sum(1) / length
     drift = ((policy - reference) * valid).sum(1) / length
-    loss = -(advantage * mean_logprob).mean() + cfg.beta * (drift.detach() * mean_logprob).mean()
+    loss = (loss_fn or (lambda *a: grpo(*a, beta=cfg.beta)))(mean_logprob, drift, rewards)
     (loss / cfg.gradient_accumulation_steps).backward()
     return loss.item(), {"tokens": int(valid.sum()), "reward": rewards.mean().item()}

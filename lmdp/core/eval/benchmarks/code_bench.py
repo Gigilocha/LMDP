@@ -55,6 +55,18 @@ def function_body(completion: str) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def saved_results(path: Path, tasks: list[Task]) -> dict | None:
+    """Готовые ответы из eval. None, если файла нет или в нём не все задачи."""
+    if not path.is_file():
+        return None
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
+    passed_by_id = {row["task_id"]: row["passed"] for row in rows}
+    if not tasks or any(task.task_id not in passed_by_id for task in tasks):
+        return None
+    passed = sum(passed_by_id[task.task_id] for task in tasks)
+    return {"pass@1": passed / len(tasks), "passed": passed, "total": len(tasks)}
+
+
 def run_code_benchmark(generate: Callable[[str], str], tasks: list[Task], runner: str,
                        output: Path, label: str) -> dict:
     """generate(prompt) -> продолжение. Ответы пишутся в output, чтобы их можно было прочитать."""
@@ -62,9 +74,10 @@ def run_code_benchmark(generate: Callable[[str], str], tasks: list[Task], runner
     passed = 0
     with output.open("w", encoding="utf-8") as file:
         for task in progress_bar(tasks, desc=label):
-            body = function_body(generate(task.prompt))
+            raw = generate(task.prompt)
+            body = function_body(raw)
             ok = passes(f"{task.prompt}{body}\n{task.tests}", runner)
             passed += ok
             file.write(json.dumps({"task_id": task.task_id, "passed": ok, "prompt": task.prompt,
-                                   "completion": body}, ensure_ascii=False) + "\n")
+                                   "completion": body, "raw": raw}, ensure_ascii=False) + "\n")
     return {"pass@1": passed / len(tasks) if tasks else 0.0, "passed": passed, "total": len(tasks)}

@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, model_serializer
 
 
 """
@@ -31,6 +31,19 @@ class TrainingConfig(BaseModel):
     # Оптимизатор
     optimizer: OptimizerConfig
     
+    # Функция потерь из core/losses. Пусто = обычная для стадии
+    loss: str | None = None
+    loss_params: dict | None = None
+
+    @model_serializer(mode="wrap")
+    def _skip_default_loss(self, handler):
+        # пустые поля не попадают в хеш, поэтому старые чекпоинты остаются совместимыми
+        data = handler(self)
+        for key in ("loss", "loss_params"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
     # Для RLFT (опционально)
     beta: float | None = None          # DPO и RLVR
 

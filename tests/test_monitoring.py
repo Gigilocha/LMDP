@@ -9,12 +9,14 @@ from lmdp.orchestrator.lock import run_lock
 
 
 def test_spike_is_written_with_documents(tmp_path):
-    log = AnomalyLog(tmp_path / "a.jsonl", lambda i: {"window": i}, warmup_steps=10)
+    log = AnomalyLog(tmp_path / "a.jsonl", lambda i: {"window": i, "docs": [{"doc_id": i, "source": "s", "language": "ru"}]}, warmup_steps=10)
     for step in range(100):
         assert log.check(step, 2.0 + 0.01 * (step % 3), 1.0, [step]) is None
     assert log.check(100, 4.0, 1.0, [7, 8])
     record = json.loads((tmp_path / "a.jsonl").read_text(encoding="utf-8"))
     assert record["step"] == 100 and [w["window"] for w in record["windows"]] == [7, 8]
+    text = (tmp_path / "a.md").read_text(encoding="utf-8")
+    assert "- ru / s: 2" in text and "- doc_id=7, source=s, language=ru" in text
 
 
 def test_second_run_is_blocked_and_stale_lock_is_removed(tmp_path):

@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
+
+from lmdp.core.losses.language import cross_entropy
 
 
 """
@@ -24,6 +25,7 @@ def train_step(
     model: nn.Module,
     batch: dict[str, torch.Tensor],
     grad_accum_steps: int = 1,
+    loss_fn=cross_entropy,
 ) -> tuple[float, dict[str, float]]:
     
     input_ids = batch["input_ids"]
@@ -37,11 +39,7 @@ def train_step(
         logits = model(input_ids=input_ids, document_ids=document_ids)
         
         # Вычисляем loss
-        loss = F.cross_entropy(
-            logits.view(-1, logits.size(-1)),
-            labels.view(-1),
-            ignore_index=-100,
-        )
+        loss = loss_fn(logits, labels)
     
     # Backward — делим на grad_accum_steps для усреднения градиентов
     (loss / grad_accum_steps).backward()

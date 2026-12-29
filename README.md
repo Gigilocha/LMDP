@@ -51,7 +51,8 @@
     uv run python -m scripts.eval.human_check --experiment code_main --stage pt
     uv run python -m scripts.eval.chat --experiment code_main --stage sft
     uv run python -m scripts.eval.compare --experiment code_main --run 1
-    uv run mlflow ui --backend-store-uri sqlite:///dump/pt/train/mlflow/mlflow.db
+    uv run mlflow ui --backend-store-uri sqlite:///experiments/mlflow.db
+    uv run python -m scripts.report --experiment code_main --run 1   # всё о запуске в report.md
 
 ## Свой эксперимент
 
@@ -72,7 +73,9 @@
 
 | Часть | Что делает |
 |---|---|
-| `lmdp/core` | данные, токенизатор, модель, обучение, оценка, генерация |
+| `lmdp/core` | данные, токенизатор, модель, обучение, генерация |
+| `lmdp/core/losses` | чем учим: функция потерь выбирается в `train.yaml` (`loss`, `loss_params`) |
+| `lmdp/core/eval` | чем меряем: `metrics` и `benchmarks` |
 | `lmdp/monitoring` | логи, манифесты, телеметрия, MLflow |
 | `lmdp/orchestrator` | порядок шагов, запуски, блокировка |
 | `lmdp/settings` | `.env`, схемы конфигов, пути |

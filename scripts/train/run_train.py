@@ -1,7 +1,6 @@
 """TRAIN: обучает ровно одну стадию. Данные -> цикл -> усреднение чекпоинтов -> один файл модели."""
 import argparse
 import copy
-import math
 import sys
 
 import mlflow
@@ -17,6 +16,8 @@ from lmdp.settings.load import load_train_config
 from lmdp.settings.env import get_env_settings
 from lmdp.settings.paths import ALL_STAGES, Paths
 from lmdp.monitoring.manifest import write_final_manifest
+from lmdp.core.losses import STAGE_KIND, build_loss
+from lmdp.core.eval.metrics import LanguageLoss
 from lmdp.monitoring.anomalies import AnomalyLog
 from lmdp.monitoring.logger import setup_logger
 from lmdp.settings.device import get_device_info, resolve_device
@@ -34,9 +35,7 @@ from lmdp.core.train.checkpoint import (
 )
 from lmdp.core.train.loop import run_training_loop
 from lmdp.core.train.optimizers.build_optimizer import build_optimizer
-from lmdp.core.train.pt.eval_step import eval_step
 from lmdp.core.train.pt.train_step import train_step
-from lmdp.core.train.sft.eval_step import sft_eval_step
 from lmdp.core.train.sft.train_step import sft_train_step
 
 KEEP_CHECKPOINTS = 10
@@ -122,7 +121,18 @@ def run_stage(paths, logger):
         start_step = last + 1
         logger.info("Продолжаю с шага %d", start_step)
 
-    setup_mlflow(work_dir / "mlflow", config, f"{stage}_run", stage)
+    setup_mlflow(paths.run, stage, config)
+
+    loss_params = dict(cfg.loss_params or {})
+    if STAGE_KIND[stage] != "language":
+        loss_params.setdefault("beta", cfg.beta)
+    loss_fn = build_loss(stage, cfg.loss, loss_params)
+
+    doc_languages = None  # для val loss по языкам
+    if stage in TEXT_STAGES:
+        doc_languages = val_ds.doc_info["language"].tolist()
+    elif stage == "sft":
+        doc_languages = [doc["language"] for doc in val_ds.doc_info]
     data_iter = iter(train_loader)
     step_windows: list[int] = []  # окна текущего шага (все микро-батчи)
 
@@ -146,17 +156,18 @@ def run_stage(paths, logger):
     def micro_step():
         batch = next_batch()
         if stage == "rlvr":
-            return rlvr_train_step(model, reference, batch, tokenizer, cfg, config.model.sequence.max_length, device)
+            return rlvr_train_step(model, reference, batch, tokenizer, cfg, config.model.sequence.max_length, device, loss_fn)
         if "window" in batch:
             step_windows.extend(batch.pop("window").tolist())
         batch = {k: v.to(device) for k, v in batch.items()}
         if stage == "align":
             loss, metrics = dpo_train_step(model, reference, **batch, beta=cfg.beta,
-                                           grad_accum_steps=cfg.gradient_accumulation_steps)
+                                           grad_accum_steps=cfg.gradient_accumulation_steps,
+                                           loss_fn=loss_fn)
             tokens = int(batch["chosen_mask"].sum() + batch["rejected_mask"].sum())
             return loss, metrics | {"tokens": tokens}
         step_fn = train_step if stage in TEXT_STAGES else sft_train_step
-        return step_fn(model, batch, cfg.gradient_accumulation_steps)
+        return step_fn(model, batch, cfg.gradient_accumulation_steps, loss_fn)
 
     def on_step(step, loss, lr, grad_norm, elapsed, metrics):
         if anomalies is not None:
@@ -173,8 +184,14 @@ def run_stage(paths, logger):
                         config_hash=config_hash)
         cleanup_old_checkpoints(checkpoint_dir, keep_last=KEEP_CHECKPOINTS)
 
+    @torch.inference_mode()
     def evaluate(step, metric="val_loss"):
-        """Чем меньше, тем лучше: loss, а для rlvr — доля нерешённых задач."""
+        """Чем меньше, тем лучше: кросс-энтропия, loss DPO, а для rlvr доля нерешённых задач.
+
+        Кросс-энтропия всегда обычная, каким бы loss ни учили: так кривые сравнимы.
+        """
+        model.eval()
+        languages = LanguageLoss(doc_languages) if doc_languages else None
         total, count = 0.0, 0
         for batch in val_loader:
             if stage == "rlvr":
@@ -183,23 +200,29 @@ def run_stage(paths, logger):
                                            config.model.sequence.max_length, stop, 0, device)
                 start = len(batch["prompt_ids"])
                 text = tokenizer.decode(tokens[0, start:][generated[0, start:]].tolist(), skip_special_tokens=True)
-                result = 1.0 - score([text], batch)[0]
+                total += 1.0 - score([text], batch)[0]
             else:
-                batch = {k: v.to(device) for k, v in batch.items() if k != "window"}
+                window = batch.pop("window", None)
+                batch = {k: v.to(device) for k, v in batch.items()}
                 if stage == "align":
-                    result = dpo_eval_step(model, reference, **batch, beta=cfg.beta)[0]
-                elif stage == "sft":
-                    result = sft_eval_step(model, batch)[0]
+                    total += dpo_eval_step(model, reference, **batch, beta=cfg.beta)[0]
                 else:
-                    result = eval_step(model, batch)
-            total, count = total + result, count + 1
+                    masks = {k: batch[k] for k in ("document_ids", "attention_mask") if k in batch}
+                    with torch.autocast(device_type="cuda" if batch["input_ids"].is_cuda else "cpu",
+                                        dtype=torch.bfloat16, enabled=batch["input_ids"].is_cuda):
+                        logits = model(batch["input_ids"], **masks)
+                    # pt: документ известен для каждого токена, sft: один диалог на строку
+                    documents = window if stage == "sft" else batch["document_ids"]
+                    languages.add(logits, batch["labels"], documents)
+            count += 1
             if count >= EVAL_BATCHES:
                 break
         model.train()
-        loss = total / max(count, 1)
-        values = {metric: loss}
-        if stage in (*TEXT_STAGES, "sft"):  # perplexity это та же loss в другой шкале
-            values[metric.replace("loss", "perplexity")] = math.exp(min(loss, 50.0))
+
+        values = languages.result() if languages else {"val_loss": total / max(count, 1)}
+        loss = values["val_loss"]
+        if metric != "val_loss":  # оценка кандидатов не должна засорять кривые
+            values = {metric: loss}
         logger.info("Eval @%d | %s", step, " | ".join(f"{k}={v:.4f}" for k, v in values.items()))
         mlflow.log_metrics(values, step=step)
         return loss

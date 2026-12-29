@@ -3,6 +3,7 @@ import argparse
 import sys
 
 from lmdp.monitoring.logger import setup_logger
+from lmdp.monitoring.report import write_report
 from lmdp.orchestrator.runner import STAGES, run
 from lmdp.settings.paths import ExperimentPaths
 
@@ -24,6 +25,7 @@ def main() -> int:
 
     logger = setup_logger("orchestrator", paths.run_dir(number) / "orchestrator.log")
     ok = run(paths, number, logger, resume=resume, only_stage=args.stage)
+    logger.info("Отчёт: %s", write_report(paths.run_dir(number)))
     logger.info("Запуск %03d: %s", number, "готово" if ok else "остановлен с ошибкой")
     return 0 if ok else 1
 
