@@ -28,6 +28,6 @@ def test_experiment_configs_load(stage):
     load_eval_config(paths)
     if stage != "rlvr":
         get_config(stage)
-    for project in ("data", "model", "train", "eval"):
+    for project in ("data", "train", "eval"):
         for name in config_files(project, stage):
             assert (ExperimentPaths("experiments_1").configs / name).is_file(), name

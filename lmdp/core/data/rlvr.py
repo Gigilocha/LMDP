@@ -22,23 +22,41 @@ def _rows(source: dict, token: str | None):
     )
 
 
+def _task(source: dict, row: dict) -> dict | None:
+    """Приводит строку источника к задаче. Набор ключей всегда одинаковый: это колонки parquet."""
+    prompt = str(row[source.get("prompt_field", "prompt")]).strip()
+    if source.get("task", "text") == "code":
+        tests = row["test_list"]
+        if not prompt or not tests:
+            return None
+        # один тест показываем в условии: по нему модель узнаёт имя функции
+        prompt = f"{prompt}\nExample: {tests[0]}"
+        code_tests = "\n".join([*(row.get("test_imports") or []), *tests])
+        return {"prompt": prompt, "kind": "code", "answer": "", "tests": code_tests,
+                "runner": source.get("runner", "docker")}
+
+    answer = str(row[source.get("answer_field", "answer")])
+    if source.get("answer_after"):
+        answer = answer.split(source["answer_after"])[-1]
+    answer = answer.strip()
+    if not prompt or not answer:
+        return None
+    return {"prompt": prompt, "kind": "text", "answer": answer, "tests": "", "runner": ""}
+
+
 def build_rlvr_tasks(config_path: Path, work_dir: Path, token: str | None = None) -> dict:
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))["rlvr"]
     tokenizer = PreTrainedTokenizerFast.from_pretrained((work_dir / "tokenizer").as_posix())
     tasks = []
     for source in cfg["sources"]:
         for row in _rows(source, token):
-            prompt = str(row[source.get("prompt_field", "prompt")]).strip()
-            answer = str(row[source.get("answer_field", "answer")])
-            if source.get("answer_after"):
-                answer = answer.split(source["answer_after"])[-1]
-            answer = answer.strip()
-            if not prompt or not answer:
+            task = _task(source, row)
+            if task is None:
                 continue
             # тот же формат диалога, что и в SFT
-            text = f"<|user_start|>\n{prompt}\n<|assistant_start|>\n"
+            text = f"<|user_start|>\n{task.pop('prompt')}\n<|assistant_start|>\n"
             ids = [tokenizer.bos_token_id] + tokenizer.encode(text, add_special_tokens=False)
-            tasks.append({"prompt_ids": ids, "answer": answer, "source": source["name"]})
+            tasks.append({"prompt_ids": ids, "source": source["name"], **task})
             if len(tasks) >= cfg["max_tasks"]:
                 break
         if len(tasks) >= cfg["max_tasks"]:

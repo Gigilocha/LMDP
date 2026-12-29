@@ -1,44 +1,10 @@
-from datetime import datetime, timezone
-from pathlib import Path
-import json
-
-from lmdp.settings.paths import STEP_MANIFESTS, step_manifest_relpath
 from lmdp.monitoring.data_manifests.dataset_manifest import normalize_sources
-
-
-def load_step_manifest(base_dir: Path, step: str) -> dict | None:
-    parts = STEP_MANIFESTS.get(step)
-    if not parts:
-        return None
-    path = base_dir.joinpath(*parts)
-    if not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
-
-
-def build_pipeline_manifest(*, pipeline_id: str, stage: str, config_hash: str,
-                            steps: dict, data_flow: dict, metadata: dict | None = None) -> dict:
-    manifest = {
-        "pipeline_id": pipeline_id,
-        "stage": stage,                       # pt / sft / alignment
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "config_hash": config_hash,
-        "steps": steps,                       
-        "data_flow": data_flow,
-    }
-    if metadata:
-        manifest["metadata"] = metadata
-    return manifest
 
 
 def extract_step_summary(manifest: dict, step: str) -> dict:
     timing = manifest.get("timing") or {}
     base = {
         "status": "completed",
-        "manifest_path": step_manifest_relpath(step),
         "duration_seconds": timing.get("duration_seconds", 0),
     }
     if step == "cleaning":

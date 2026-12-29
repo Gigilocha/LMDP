@@ -1,0 +1,5 @@
+rlvr_eval:
+  perplexity: {enabled: false}
+  benchmark: {enabled: false}
+  occupancy: {enabled: false}
+  generation_samples: {enabled: true, num_samples: 5}

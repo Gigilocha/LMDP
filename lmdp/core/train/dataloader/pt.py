@@ -43,6 +43,8 @@ class PackedLLMDataset:
         df = df.sort_values('start_offset').reset_index(drop=True)
         self.doc_starts = df['start_offset'].values.astype(np.int64)
         self.doc_lengths = df['length'].values.astype(np.int64)
+        # остальные колонки (id, источник, язык) нужны журналу аномалий
+        self.doc_info = df.drop(columns=['start_offset', 'length'])
     
     def __len__(self) -> int:
         return self.num_windows
@@ -99,4 +101,12 @@ class PackedLLMDataset:
             "input_ids": input_ids,
             "labels": labels,
             "document_ids": doc_ids_tensor,
+            "window": torch.tensor(idx),
         }
+
+    def describe(self, idx: int) -> dict:
+        """Какие документы лежат в окне."""
+        start, end = idx * self.context_length, (idx + 1) * self.context_length
+        first = max(0, np.searchsorted(self.doc_starts, start, side='right') - 1)
+        last = np.searchsorted(self.doc_starts, end, side='left')
+        return {"window": idx, "docs": self.doc_info.iloc[first:last].to_dict("records")}

@@ -54,8 +54,12 @@ class Paths:
     def manifest(self, project: str) -> Path:
         return self.run / "manifests" / self.stage / f"{project}.json"
 
-    def model_file(self, stage: str | None = None) -> Path:
-        return self.run / "models" / (stage or self.stage) / "model.pt"
+    def model_dir(self, stage: str | None = None) -> Path:
+        return self.run / "models" / (stage or self.stage)
+
+    def data_manifests_dir(self, stage: str | None = None) -> Path:
+        # История запуска лежит в запуске, а не в dump
+        return self.run / "manifests" / (stage or self.stage) / "data"
 
     @property
     def prev_stage(self) -> str | None:
@@ -202,4 +206,4 @@ def data_env(stage: str) -> SimpleNamespace:
     if token:
         os.environ.setdefault("HF_TOKEN", token)
     return SimpleNamespace(output_dir=work, logs_dir=work / "logs",
-                           stages_manifests_dir=work / "manifests", hf_token=token)
+                           stages_manifests_dir=Paths(stage).data_manifests_dir(), hf_token=token)

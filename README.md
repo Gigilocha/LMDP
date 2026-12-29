@@ -1,100 +1,91 @@
-# LMDP — Language Model Development Project
+# LMDP: Language Model Development Project
 
-Воспроизводимый цикл разработки небольшой языковой модели: от сырых данных до оценки,
-пять стадий обучения, одна команда запуска.
+Полный цикл разработки небольшой языковой модели с нуля на одной видеокарте: от сырых данных
+до обученной модели и её оценки. Одна команда запускает эксперимент, а всё, что в нём
+происходило, остаётся в манифестах.
 
-    DATA -> MODEL -> TRAIN -> EVAL     на каждой стадии: pt -> mid -> sft -> align -> rlvr
+    на каждой стадии:  DATA -> TRAIN -> EVAL
+    стадии:            pt -> mid -> sft -> align -> rlvr
 
-Модель по умолчанию: декодер на ~125M параметров (12 слоёв, hidden 768, GQA 12/4 с QK-norm,
-RoPE, SwiGLU, RMSNorm, контекст 512).
+## Возможности
 
-## Статус
-
-Все пять стадий проходят сквозной прогон через оркестратор на крошечной модели и синтетических
-локальных данных (CPU, PyTorch 2.5.1, `torch.compile` выключен, language_id выключен). Это проверка того,
-что части стыкуются, а не качества модели. GPU, источники HuggingFace, fastText и бенчмарки не проверялись.
+- **Данные:** потоковая загрузка с HuggingFace, очистка, дедупликация, свой BPE-токенизатор,
+  смесь источников по заданным долям.
+- **Модель:** декодер с GQA, QK-norm, RoPE, SwiGLU и RMSNorm; FlexAttention при обучении,
+  KV-кэш при генерации.
+- **Обучение:** pretrain, mid-training с растяжением контекста, SFT, DPO и GRPO
+  (награда за пройденные тесты); Muon + AdamW, bfloat16, продолжение с чекпоинта.
+- **Оценка:** perplexity по языкам, HumanEval и MBPP с запуском кода в Docker, примеры
+  генерации, сравнение с моделями из HuggingFace.
+- **Воспроизводимость:** конфиги эксперимента, манифесты на Pydantic с хешем конфигов и коммитом,
+  пропуск уже выполненных шагов, журнал скачков loss.
 
 ## Стадии
 
-| Стадия | Данные | Обучение | Главная метрика |
+| Стадия | На чём учится | Что происходит | Метрика |
 |---|---|---|---|
-| pt | текст | языковая модель | perplexity |
-| mid | текст | то же, от весов pt, меньший learning rate | perplexity |
-| sft | диалоги | loss только на репликах ассистента | perplexity, instruction rouge / exact |
-| align | пары chosen / rejected | DPO против модели sft | preference_accuracy |
-| rlvr | задача и эталон | GRPO: награда за верный ответ, KL к модели align | verifiable_accuracy |
-
-## Архитектура
-
-| Часть | Делает |
-|---|---|
-| `lmdp/core` | data, tokenizer, model, train, eval, generate |
-| `lmdp/monitoring` | логи, манифесты (Pydantic), телеметрия, mlflow |
-| `lmdp/orchestrator` | порядок стадий, запуски, пропуск готовых шагов |
-| `lmdp/settings` | `.env`, схемы конфигов, пути |
-| `scripts` | точки входа: data, model, train, eval, main |
-
-Принципы:
-
-- Один пакет, один `Paths`, один логгер.
-- Каждый шаг запускается отдельным процессом и обменивается файлами и манифестами.
-- Конфиги принадлежат эксперименту, результаты принадлежат запуску.
-- Итоговая модель стадии: среднее весов по последним (до 10) чекпоинтам, один файл.
+| pt | тексты и код | языковая модель с нуля | perplexity |
+| mid | отобранные тексты | продолжение с длинным контекстом | perplexity |
+| sft | диалоги | loss только на ответах ассистента | perplexity, pass@1 |
+| align | пары chosen / rejected | DPO против модели sft | preference accuracy |
+| rlvr | задачи с проверкой | GRPO: награда за верный ответ или пройденные тесты | доля решённых |
 
 ## Установка
 
-Нужен Python 3.12+ и PyTorch под вашу версию CUDA.
+Нужны Python 3.12, [uv](https://docs.astral.sh/uv/), видеокарта NVIDIA и Docker (для запуска
+сгенерированного кода).
 
-    pip install -e ".[dev]"
+    uv sync
+    docker pull python:3.12-slim
 
-Для фильтра языка: `pip install -e ".[lang]"` (на Windows проще `fasttext-wheel`) и путь к
-`lid.176.ftz` в `.env`. Остальные настройки машины описаны в `.env.example`.
-
-## Перед первым запуском
-
-- `tokenizer.yaml` задаёт словарь 4000, а `model.yaml` 32000. Выберите одно значение. Не больше 32767.
-- `mid/data.yaml` повторяет источники pt. Укажите свои.
-- Гиперпараметры align и rlvr стартовые, не подобранные.
-- Для пробы оставьте `stages: [pt]` и уменьшите `target_tokens` и `max_steps`.
+Настройки машины задаются в `.env`, все поля описаны в `.env.example`. Для фильтра языка
+нужен файл модели fastText `lid.176.ftz`.
 
 ## Запуск
 
-    python -m scripts.main --experiment experiments_1           # новый запуск
-    python -m scripts.main --experiment experiments_1 --run 1   # продолжить запуск 1
+    uv run python -m scripts.main --experiment code_main           # новый запуск
+    uv run python -m scripts.main --experiment code_main --run 1   # продолжить запуск 1
 
-Новый запуск очищает `DUMP` (только папку, созданную оркестратором). При продолжении выполненные
-шаги с теми же конфигами пропускаются.
+Новый запуск очищает папку `DUMP`, при продолжении выполненные шаги пропускаются.
 
-Один шаг отдельно (по умолчанию `experiments_1/run_001`):
+    uv run python -m scripts.eval.human_check --experiment code_main --stage pt
+    uv run python -m scripts.eval.chat --experiment code_main --stage sft
+    uv run python -m scripts.eval.compare --experiment code_main --run 1
+    uv run mlflow ui --backend-store-uri sqlite:///dump/pt/train/mlflow/mlflow.db
 
-    python -m scripts.train.run_train --stage pt
-    python -m scripts.data.run_data --stage pt --list-stages
-    python -m scripts.eval.chat --stage sft
+## Свой эксперимент
 
-## Структура
+Эксперимент это папка с конфигами. Скопируйте существующую и поменяйте нужное:
 
-    experiments/<exp>/configs/                  общие конфиги и orchestrator.yaml
-    experiments/<exp>/configs/<stage>/          data, cleaning, train, eval
-    experiments/<exp>/run_NNN/manifests/<stage>/
-    experiments/<exp>/run_NNN/models/<stage>/model.pt
-    dump/<stage>/<шаг>/                         временное: данные, логи, чекпоинты
-    cache/                                      кэш скачанных источников
+    experiments/<имя>/
+      README.md                  цель, модель, результаты
+      configs/
+        orchestrator.yaml        какие стадии запускать
+        model.yaml, tokenizer.yaml, data.yaml, generate.yaml, benchmarks.yaml
+        <стадия>/                data, cleaning, train, eval, prompts
+      run_NNN/                   появляется при запуске
+        configs/                 копия конфигов этого запуска
+        manifests/<стадия>/      data, train, eval, примеры генерации
+        models/<стадия>/         model.safetensors, config.json, токенизатор
 
-## Контракт проекта
+## Устройство кода
 
-Вход: `--stage` и необязательные `LMDP_CONFIG_DIR`, `LMDP_RUN_DIR`, `LMDP_DUMP_DIR`,
-`LMDP_CACHE_DIR`, `LMDP_PREV_STAGE`, `LMDP_CONFIG_HASH`.
+| Часть | Что делает |
+|---|---|
+| `lmdp/core` | данные, токенизатор, модель, обучение, оценка, генерация |
+| `lmdp/monitoring` | логи, манифесты, телеметрия, MLflow |
+| `lmdp/orchestrator` | порядок шагов, запуски, блокировка |
+| `lmdp/settings` | `.env`, схемы конфигов, пути |
+| `scripts` | точки входа |
+| `tests` | тесты: `uv run python -m pytest` |
 
-Выход: `manifests/<stage>/<шаг>.json`, схема в `lmdp/monitoring/manifest.py`.
-
-## Тесты
-
-    python -m pytest
+Каждый шаг запускается отдельным процессом и обменивается с другими только файлами и манифестами.
 
 ## Ограничения
 
-- Генерация без KV-кэша: rlvr и метрики с генерацией медленные.
-- Проверка ответа в rlvr: число сравнивается с последним числом ответа, текст целиком.
-  Для кода и формул нужна своя функция в `lmdp/core/generate/simple.py`.
-- Judge-оценка не реализована. Всё непосчитанное перечислено в `skipped` отчёта.
 - Обучение рассчитано на одну GPU.
+- Веса лежат в раскладке HuggingFace, но архитектура своя: загружаются кодом этого проекта.
+
+## Лицензия
+
+Код под MIT. У датасетов и обученных на них моделей могут быть свои условия.

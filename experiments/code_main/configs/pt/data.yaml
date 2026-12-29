@@ -1,0 +1,31 @@
+# Основной прогон: те же источники, что в пилоте, 2B токенов
+pt:
+  target_tokens: 2_000_000_000
+
+  languages:
+    code:
+      share: 0.6
+      profile: code
+      chars_per_token: 3.0
+      sources:
+        # строка датасета = репозиторий, загрузчик берёт из него файлы Python
+        - {source_type: pt, name: stack_v3_python, kind: hf, location: "HuggingFaceCode/stack-v3-train",
+           split: train, revision: main, license: odc-by, weight: 1.0,
+           filters: [{field: language, value: Python}]}
+
+    ru:
+      share: 0.2
+      profile: prose
+      chars_per_token: 3.0
+      sources:
+        - {source_type: pt, name: ru_fineweb, kind: hf, location: "HuggingFaceFW/fineweb-2",
+           subset: rus_Cyrl, split: train, text_field: text,
+           revision: af9c13333eb981300149d5ca60a8e9d659b276b9, license: odc-by, weight: 1.0}
+
+    en:
+      share: 0.2
+      profile: prose
+      chars_per_token: 3.0
+      sources:
+        - {source_type: pt, name: en_fineweb_edu, kind: hf, location: "HuggingFaceFW/fineweb-edu",
+           split: train, text_field: text, revision: main, license: odc-by, weight: 1.0}

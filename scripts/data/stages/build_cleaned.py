@@ -78,31 +78,18 @@ def register_shortfall(shortfalls: list, lang: str, source: str,
     return True
 
 
-def build_summary(cleaners: dict, written_by_source: dict,
-                  exact_dedup: ExactDeduplicator, fuzzy_dedup: FuzzyDeduplicator,
-                  skipped_sources: list[str]) -> dict:
-    """Общая сводка по стадии: сколько обработано, записано, выброшено и почему."""
+def build_summary(written_by_source: dict, skipped_sources: list[str]) -> dict:
+    """Сводка по всем источникам, в том числе готовым с прошлого запуска."""
     drop_reasons: dict[str, int] = {}
-    for cleaner in cleaners.values():
-        for rule, stats in cleaner.stats.items():
-            dropped = getattr(stats, "dropped", 0)
-            if dropped:
-                drop_reasons[rule] = drop_reasons.get(rule, 0) + dropped
-
-    docs_written = 0
-    chars_written = 0
+    docs_written = chars_written = 0
     for splits in written_by_source.values():
-        for split_stats in splits.values():
-            docs_written += split_stats.get("docs", 0)
-            chars_written += split_stats.get("chars", 0)
+        for reason, count in splits.get("train", {}).get("dropped", {}).items():
+            drop_reasons[reason] = drop_reasons.get(reason, 0) + count
+        for stats in splits.values():
+            docs_written += stats.get("docs", 0)
+            chars_written += stats.get("chars", 0)
 
-    cleaning_dropped = sum(drop_reasons.values())
-    if exact_dedup.dropped:
-        drop_reasons["exact_dedup"] = exact_dedup.dropped
-    if fuzzy_dedup.dropped:
-        drop_reasons["fuzzy_dedup"] = fuzzy_dedup.dropped
-    total_dropped = cleaning_dropped + exact_dedup.dropped + fuzzy_dedup.dropped
-
+    total_dropped = sum(drop_reasons.values())
     return {
         "total_docs_processed": docs_written + total_dropped,
         "total_docs_written": docs_written,
@@ -111,6 +98,14 @@ def build_summary(cleaners: dict, written_by_source: dict,
         "drop_reasons": drop_reasons,
         "sources_skipped": skipped_sources,
     }
+
+
+def drop_counts(cleaner, exact_dedup, fuzzy_dedup) -> dict[str, int]:
+    """Счётчики отсева на текущий момент: по разнице до и после считается один источник."""
+    counts = {rule: getattr(stats, "dropped", 0) for rule, stats in cleaner.stats.items()}
+    counts["exact_dedup"] = exact_dedup.dropped
+    counts["fuzzy_dedup"] = fuzzy_dedup.dropped
+    return counts
 
 
 def split_has_shards(base, lang: str, source: str, split: str) -> bool:
@@ -130,10 +125,6 @@ def main(stage: str = "pt") -> int:
         os.environ.setdefault("HF_TOKEN", token)
 
     base = env.output_dir
-
-    dropped_root = dropped_samples_dir(base, "ru").parent   # base/cleaned/dropped_samples
-    if dropped_root.exists():
-        shutil.rmtree(dropped_root)
 
     run_id = make_run_id()
     logger.info("stage=%s run_id=%s output=%s", stage, run_id, base)
@@ -162,6 +153,7 @@ def main(stage: str = "pt") -> int:
     all_shortfalls: list = []
     skipped_sources: list[str] = []
     dedup_samples: dict[str, list[str]] = {}
+    rebuilt_languages: set[str] = set()
 
     for lang_name, lang_cfg in languages_cfg.items():
         lang_budget = budget.chars_per_lang[lang_name]
@@ -227,6 +219,12 @@ def main(stage: str = "pt") -> int:
             val_writer = Writer(
                 cleaned_source_split_dir(base, lang_name, source_name, "val"), shard_bytes)
 
+            if lang_name not in rebuilt_languages:
+                shutil.rmtree(dropped_samples_dir(base, lang_name), ignore_errors=True)
+                rebuilt_languages.add(lang_name)
+            before = drop_counts(cleaners[lang_name], exact_dedup, fuzzy_dedup)
+            source_start = time.perf_counter()
+
             docs = loader(source_cfg, lang_cfg, lang_name, token)
             if stage == "align":
                 written = sample_dpo_source(
@@ -263,6 +261,9 @@ def main(stage: str = "pt") -> int:
             val_stats = {**written["val"],
                          "shards": val_writer.shard_id,
                          "bytes": val_writer.total_bytes}
+            after = drop_counts(cleaners[lang_name], exact_dedup, fuzzy_dedup)
+            train_stats["dropped"] = {k: v - before.get(k, 0) for k, v in after.items() if v > before.get(k, 0)}
+            train_stats["seconds"] = round(time.perf_counter() - source_start, 1)
             written_by_source[key] = {"train": train_stats, "val": val_stats}
 
             # Источник пересобран целиком -> маркеры пишем БЕЗУСЛОВНО
@@ -270,6 +271,8 @@ def main(stage: str = "pt") -> int:
                                  resource_hash, cleaning_hash, stats=train_stats)
             write_success_marker(base, lang_name, source_name, "val",
                                  resource_hash, cleaning_hash, stats=val_stats)
+
+            write_dropped_samples(base, cleaners, dedup_samples)  # сразу: следующий источник может упасть
 
             written_total = train_stats["chars"] + val_stats["chars"]
             if register_shortfall(all_shortfalls, lang_name, source_name,
@@ -285,6 +288,8 @@ def main(stage: str = "pt") -> int:
         "started_at": started_at.isoformat(),
         "finished_at": finished_at.isoformat(),
         "duration_seconds": round(time.perf_counter() - t0, 2),
+        # чистое время по всем источникам, включая прошлые запуски
+        "sources_seconds": round(sum(s["train"].get("seconds", 0) for s in written_by_source.values()), 1),
     }
 
     manifest = build_cleaned_manifest(
@@ -305,17 +310,11 @@ def main(stage: str = "pt") -> int:
         config_hash=build_step_config_hash(stage, "cleaning",
                                            data=config.data,
                                            cleaning=config.cleaning),
-        dedup_stats={
-            "exact_dropped": exact_dedup.dropped,
-            "fuzzy_dropped": fuzzy_dedup.dropped,
-        },
-        summary=build_summary(cleaners, written_by_source,
-                              exact_dedup, fuzzy_dedup, skipped_sources),
+        summary=build_summary(written_by_source, skipped_sources),
         timing=timing,
     )
     manifest_path = env.stages_manifests_dir / "cleaning_manifest.json"
     write_manifest(manifest_path, manifest)
-    write_dropped_samples(base, cleaners, dedup_samples)
     logger.info("done in %.1fs: manifest=%s", timing["duration_seconds"], manifest_path)
     return 0
 

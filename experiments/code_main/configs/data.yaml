@@ -1,0 +1,6 @@
+# Общее для data всех стадий. В <стадия>/data.yaml только отличия и своё.
+seed: 42
+shard_size_mb: 1024
+split_salt: v1
+overshoot: 1.5
+val_split_ratio: 0.1

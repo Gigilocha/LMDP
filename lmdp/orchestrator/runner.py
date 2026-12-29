@@ -8,13 +8,13 @@ import sys
 import yaml
 
 from lmdp.monitoring.manifest import Manifest
+from lmdp.orchestrator.lock import run_lock
 from lmdp.settings.load import config_files
 from lmdp.settings.paths import ALL_STAGES as STAGES, ExperimentPaths
 
 # шаг -> модуль, который запускается отдельным процессом
 PROJECTS = {
     "data": "scripts.data.run_data",
-    "model": "scripts.model.build_model",
     "train": "scripts.train.run_train",
     "eval": "scripts.eval.run_eval",
 }
@@ -63,6 +63,11 @@ def prepare_dump(paths: ExperimentPaths, run_name: str, resume: bool) -> None:
 
 
 def run(paths: ExperimentPaths, number: int, logger, resume: bool = False, only_stage: str | None = None) -> bool:
+    with run_lock(paths.dump):
+        return _run(paths, number, logger, resume, only_stage)
+
+
+def _run(paths: ExperimentPaths, number: int, logger, resume: bool, only_stage: str | None) -> bool:
     stages = yaml.safe_load((paths.configs / "orchestrator.yaml").read_text(encoding="utf-8"))["stages"]
     unknown = set(stages) - set(STAGES)
     if unknown:
@@ -71,6 +76,8 @@ def run(paths: ExperimentPaths, number: int, logger, resume: bool = False, only_
     run_dir = paths.run_dir(number)
     prepare_dump(paths, run_dir.name, resume)
     run_dir.mkdir(parents=True, exist_ok=True)
+    # копия конфигов: по манифестам видно только хеш
+    shutil.copytree(paths.configs, run_dir / "configs", dirs_exist_ok=True)
 
     previous, dirty = None, False
     for stage in stages:

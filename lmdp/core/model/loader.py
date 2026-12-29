@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import torch
+from safetensors.torch import load_model as load_weights
 import yaml
 
 from lmdp.core.model.builder import build_model, build_model_from_dict
@@ -32,25 +33,22 @@ def load_model(config, *, device: str = "cpu") -> torch.nn.Module:
 
 
 def load_model_package(path: Path, device: str = "cpu"):
-    """Загрузка готовой модели из одного файла. Возвращает (model, tokenizer | None)."""
+    """Загрузка готовой модели из папки. Возвращает (model, tokenizer | None)."""
     path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Model package not found: {path}")
+    weights = path / "model.safetensors"
+    if not weights.is_file():
+        raise FileNotFoundError(f"Model package not found: {weights}")
 
-    package = torch.load(path, map_location="cpu", weights_only=True)
-    cfg = ModelConfig.model_validate(package["config"])
+    config = json.loads((path / "config.json").read_text(encoding="utf-8"))
+    cfg = ModelConfig.model_validate(config["lmdp_config"])
     model = build_model(cfg)
-    model.load_state_dict(package["state_dict"])
+    load_weights(model, str(weights))
 
     tokenizer = None
-    if package["tokenizer"] is not None:
-        from tokenizers import Tokenizer
+    if (path / "tokenizer.json").is_file():
         from transformers import PreTrainedTokenizerFast
 
-        tokenizer = PreTrainedTokenizerFast(
-            tokenizer_object=Tokenizer.from_str(package["tokenizer"]["json"]),
-            **package["tokenizer"]["special_tokens"],
-        )
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(path.as_posix())
 
     model.to(device)
     model.eval()

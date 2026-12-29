@@ -1,0 +1,8 @@
+# Задачи на код. Только train-часть MBPP: test и HumanEval это бенчмарки, на них учить нельзя
+rlvr:
+  val_split_ratio: 0.1
+  seed: 42
+  max_tasks: 20000
+  sources:
+    - {name: mbpp_train, kind: hf, location: google-research-datasets/mbpp, subset: sanitized,
+       split: train, task: code, prompt_field: prompt, runner: docker}

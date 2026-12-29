@@ -1,0 +1,12 @@
+# Только безопасные правила: пробелы и повторы не трогаем, иначе ломаются отступы кода в ответах.
+# Фильтра по языку нет: источники уже разделены по языкам, а код в диалоге сбивает определение
+sft:
+  prose_rules:
+    fix_encoding: {enabled: true}
+    strip_control: {enabled: true}
+    normalize_newlines: {enabled: true}
+    make_min_length: {enabled: true, min_chars: 64}
+  code_rules:
+    strip_control: {enabled: true}
+    normalize_newlines: {enabled: true}
+    make_min_length: {enabled: true, min_chars: 64}

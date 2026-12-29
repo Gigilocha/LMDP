@@ -70,6 +70,7 @@ class RoPE(nn.Module):
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        seq_len = x.shape[-2]
-        return apply_rope(x, self.cos[:seq_len], self.sin[:seq_len])
+    def forward(self, x: torch.Tensor, offset: int = 0) -> torch.Tensor:
+        # offset: позиция первого токена в x (при генерации с кэшем он не нулевой)
+        end = offset + x.shape[-2]
+        return apply_rope(x, self.cos[offset:end], self.sin[offset:end])

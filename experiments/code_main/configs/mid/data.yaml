@@ -1,0 +1,31 @@
+# Данные mid: другие источники, чтобы не перечитывать то же, что видел pt
+mid:
+  target_tokens: 200_000_000
+  context_length: 1024
+
+  languages:
+    code:
+      share: 0.6
+      profile: code
+      chars_per_token: 3.0
+      sources:
+        - {source_type: pt, name: codeparrot_clean, kind: hf, location: "codeparrot/codeparrot-clean",
+           split: train, text_field: content, revision: main, license: mixed, weight: 1.0}
+
+    ru:
+      share: 0.2
+      profile: prose
+      chars_per_token: 3.0
+      sources:
+        - {source_type: pt, name: ru_wikipedia, kind: hf, location: "wikimedia/wikipedia",
+           subset: 20231101.ru, split: train, text_field: text, revision: main,
+           license: cc-by-sa-3.0, weight: 1.0}
+
+    en:
+      share: 0.2
+      profile: prose
+      chars_per_token: 3.0
+      sources:
+        - {source_type: pt, name: cosmopedia, kind: hf, location: "HuggingFaceTB/smollm-corpus",
+           subset: cosmopedia-v2, split: train, text_field: text, revision: main,
+           license: odc-by, weight: 1.0}

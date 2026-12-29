@@ -1,15 +1,10 @@
 """Чат с моделью: python -m scripts.eval.chat --stage sft"""
-import argparse
-
 from lmdp.core.generate.engine import generate_text
-from lmdp.settings.paths import ALL_STAGES
-from scripts.eval.common import load
+from scripts.eval.common import load, run_parser
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", choices=ALL_STAGES, default="sft")
-    model, tokenizer, config, device = load(parser.parse_args().stage)
+    model, tokenizer, config, device = load(run_parser("sft").parse_args())
     print("Введите 'exit' или 'quit' для выхода.")
     while True:
         try:

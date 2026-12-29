@@ -63,22 +63,9 @@ class DatasetManifest(StepManifest):
     filtering: dict[str, Any] | None = None
 
 
-class PipelineManifest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    pipeline_id: str
-    stage: str
-    created_at: str
-    config_hash: str
-    steps: dict[str, Any]
-    data_flow: dict[str, Any]
-    metadata: dict[str, Any] | None = None
-
-
 SCHEMAS: dict[str, type[BaseModel]] = {
     "cleaning_manifest.json": CleaningManifest,
     "tokenizer_manifest.json": TokenizerManifest,
     "tokenized_manifest.json": TokenizedManifest,
     "dataset_manifest.json": DatasetManifest,
-    "pipeline_manifest.json": PipelineManifest,
 }

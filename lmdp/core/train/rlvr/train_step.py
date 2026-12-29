@@ -6,7 +6,8 @@
 import torch
 import torch.nn.functional as F
 
-from lmdp.core.generate.simple import is_correct, sample
+from lmdp.core.generate.simple import sample
+from lmdp.core.train.rlvr.verify import score
 
 
 def rlvr_train_step(model, ref_model, task, tokenizer, cfg, max_len: int, device: str):
@@ -14,13 +15,9 @@ def rlvr_train_step(model, ref_model, task, tokenizer, cfg, max_len: int, device
     tokens, generated = sample(model, task["prompt_ids"], cfg.group_size, cfg.max_new_tokens,
                                max_len, stop, cfg.temperature, device)
     start = len(task["prompt_ids"])
-    rewards = torch.tensor([
-        float(is_correct(
-            tokenizer.decode(row[start:][mask[start:]].tolist(), skip_special_tokens=True),
-            task["answer"],
-        ))
-        for row, mask in zip(tokens, generated)
-    ], device=device)
+    answers = [tokenizer.decode(row[start:][mask[start:]].tolist(), skip_special_tokens=True)
+               for row, mask in zip(tokens, generated)]
+    rewards = torch.tensor(score(answers, task), device=device)
     spread = rewards.std()
     advantage = (rewards - rewards.mean()) / spread if spread > 0 else torch.zeros_like(rewards)
 

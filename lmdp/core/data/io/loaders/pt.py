@@ -127,12 +127,8 @@ def load_documents(
             raise ValueError(f"Источник {source_name} пуст (ни одной строки).")
 
         # ----- код (stack-v3 и подобные): строка = репозиторий со списком файлов -----
-        if profile == "code":
-            if "files" not in first:
-                raise ValueError(
-                    f"Источник {source_name}: profile=code, но в строках нет 'files'. "
-                    f"Колонки: {sorted(first.keys())}."
-                )
+        # датасеты "строка = файл" идут дальше общим путём, что и проза
+        if profile == "code" and "files" in first:
             code_filter = build_row_filter(
                 source_cfg,
                 default=[{"field": "language",

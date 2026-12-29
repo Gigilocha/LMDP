@@ -31,7 +31,15 @@ class InstructionFollowingRules(BaseModel):
 class PreferenceAccuracyRules(BaseModel):
     enabled: bool = True
 
+class CodeBenchmarkRules(BaseModel):
+    enabled: bool = False
+    datasets: list[Literal["humaneval", "mbpp"]] = ["humaneval", "mbpp"]
+    max_tasks: int | None = None
+    max_new_tokens: int = 256
+    runner: Literal["docker", "local"] = "docker"
+
 class PTEvalRules(BaseModel):
+    code_benchmark: CodeBenchmarkRules = CodeBenchmarkRules()
     perplexity: PerplexityRules = PerplexityRules()
     benchmark: BenchmarkRules = BenchmarkRules()
     occupancy: OccupancyRules = OccupancyRules(enabled=True)

@@ -32,9 +32,17 @@ def test_package_roundtrip(tmp_path, tiny_config, tiny_input):
     with torch.no_grad():
         ref = model(tiny_input)
 
-    path = save_model_package(model, tiny_config, tmp_path / "model.pt")
+    path = save_model_package(model, tiny_config, tmp_path / "model")
     loaded, tokenizer = load_model_package(path)
 
     assert tokenizer is None
     with torch.no_grad():
         assert torch.allclose(ref, loaded(tiny_input), atol=1e-6)
+def test_quality_keeps_long_varied_text():
+    from lmdp.core.data.cleaning.rules.filtration import quality
+
+    # начало разнообразное, дальше слова повторяются: длинный текст не должен отсеиваться
+    head = " ".join("слово" + "а" * (i % 7) + "бвгдежз"[i % 7] + "xyz"[i % 3] for i in range(30))
+    varied = " ".join(f"{a}{b}{c}о" for a in "бвгдк" for b in "аеиуы" for c in "лмнрст")
+    text = f"{varied} " + f"{head} " * 300
+    assert quality(text, unique_window=150) == text

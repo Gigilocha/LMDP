@@ -20,6 +20,7 @@ dependencies = [
     "tqdm",
     "fasttext-wheel>=0.9.2",
     "triton-windows==3.6.*; sys_platform == 'win32'",
+    "safetensors>=0.8.0",
 ]
 
 # uv sync ставит эту группу сам

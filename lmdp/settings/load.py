@@ -28,11 +28,9 @@ def config_files(project: str, stage: str) -> list[str]:
     if project == "data":
         files = ["tokenizer.yaml", "model.yaml", f"{stage}/data.yaml"]
         return files if stage == "rlvr" else files + ["data.yaml", f"{stage}/cleaning.yaml"]
-    if project == "model":
-        return ["model.yaml"]
     if project == "train":
         return ["model.yaml", f"{stage}/train.yaml"]
-    return ["model.yaml", "generate.yaml", "benchmarks.yaml", f"{stage}/eval.yaml"]
+    return ["model.yaml", "generate.yaml", "benchmarks.yaml", f"{stage}/eval.yaml", f"{stage}/prompts.yaml"]
 
 
 def load_model_config(paths: Paths) -> ModelConfig:
@@ -50,7 +48,8 @@ def get_config(stage: str = "pt") -> DataBundle:
     """Конфиг data: общий data.yaml, поверх него значения стадии."""
     paths = Paths(stage)
     merged = read_yaml(paths.configs / "data.yaml") | read_yaml(paths.configs / stage / "data.yaml")[stage]
-    merged["context_length"] = load_model_config(paths).sequence.max_length
+    # стадия может задать свой контекст (mid растягивает его), иначе берётся из model.yaml
+    merged.setdefault("context_length", load_model_config(paths).sequence.max_length)
     return DataBundle(
         data=DataConfig(**merged),
         cleaning=CleaningConfig(**read_yaml(paths.configs / stage / "cleaning.yaml")[stage]),

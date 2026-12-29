@@ -19,7 +19,8 @@ def quality(
     min_unique_ratio: float = 0.3,
     max_digit_ratio: float = 0.1,
     min_word_length: float = 2.0,
-    max_word_length: float = 15.0
+    max_word_length: float = 15.0,
+    unique_window: int = 1000,
 ) -> str | None:
     '''
     Комплексный фильтр качества текста.
@@ -45,7 +46,9 @@ def quality(
         return None
 
     # 3. Уникальность слов
-    unique_ratio = len(set(words)) / len(words)
+    # только по началу текста: на длинных документах доля уникальных слов падает сама по себе
+    head = words[:unique_window]
+    unique_ratio = len(set(head)) / len(head)
     if unique_ratio < min_unique_ratio:
         return None
 

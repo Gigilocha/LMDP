@@ -1,0 +1,7 @@
+# Конфиг оценки MID
+mid_eval:
+  perplexity: {enabled: true, max_batches: 3000}  # весь val от 2B считался бы часами
+  benchmark: {enabled: false}
+  code_benchmark: {enabled: true, datasets: [humaneval, mbpp], runner: docker}
+  occupancy: {enabled: false}
+  generation_samples: {enabled: true, num_samples: 5}

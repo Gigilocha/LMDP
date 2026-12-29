@@ -1,0 +1,24 @@
+# Конфиг для тонкого обучения модели (sft)
+sft:
+  max_len: 1024
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  max_steps: 12000
+  learning_rate: 0.00005
+  warmup_steps: 500
+  min_learning_rate: 0.000005
+  grad_clip_norm: 1.0
+  weight_decay: 0.01
+  eval_interval: 500
+  checkpoint_interval: 200
+
+  # Оптимизатор. Реальные пиковые lr задаются ЗДЕСЬ;
+  # learning_rate и min_learning_rate выше задают только форму расписания (их отношение)
+  optimizer:
+    type: "muon_adamw"
+    params:
+      adamw_lr: 0.00005                 
+      adamw_weight_decay: 0.1
+      muon_lr: 0.0005
+      muon_weight_decay: 0.0
+      muon_momentum: 0.95

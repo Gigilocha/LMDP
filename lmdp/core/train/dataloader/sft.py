@@ -37,11 +37,13 @@ class SFTDataset:
         self.eos_id = tokenizer.eos_token_id
 
         # Примеры, где после обрезки не осталось ни одного токена ответа, дали бы loss = nan
-        self.examples = []
-        for start, length in zip(index["start_offset"], index["length"]):
+        self.examples, self.doc_info = [], []
+        info = index.drop(columns=["start_offset", "length"]).to_dict("records")
+        for doc, start, length in zip(info, index["start_offset"], index["length"]):
             tokens = self.data[start:start + min(length, max_len)]
             if assistant_mask(tokens, self.start_id, self.end_id, self.eos_id)[1:].any():
                 self.examples.append((int(start), int(len(tokens))))
+                self.doc_info.append(doc)
         if not self.examples:
             raise ValueError(f"В {parquet_path} нет ни одного примера с ответом ассистента")
 
@@ -63,7 +65,11 @@ class SFTDataset:
             "input_ids": torch.from_numpy(input_ids),
             "labels": torch.from_numpy(labels),
             "attention_mask": torch.from_numpy(attention_mask),
+            "window": torch.tensor(idx),
         }
+
+    def describe(self, idx: int) -> dict:
+        return {"window": idx, "docs": [self.doc_info[idx]]}
 
 
 def sft_collate_fn(batch):

@@ -1,6 +1,7 @@
 """TRAIN: обучает ровно одну стадию. Данные -> цикл -> усреднение чекпоинтов -> один файл модели."""
 import argparse
 import copy
+import math
 import sys
 
 import mlflow
@@ -16,13 +17,15 @@ from lmdp.settings.load import load_train_config
 from lmdp.settings.env import get_env_settings
 from lmdp.settings.paths import ALL_STAGES, Paths
 from lmdp.monitoring.manifest import write_final_manifest
+from lmdp.monitoring.anomalies import AnomalyLog
 from lmdp.monitoring.logger import setup_logger
 from lmdp.settings.device import get_device_info, resolve_device
 from lmdp.core.train.dataloader.align import DPODataset, dpo_collate_fn
 from lmdp.core.train.dataloader.pt import PackedLLMDataset
 from lmdp.core.train.dataloader.sft import SFTDataset, sft_collate_fn
 from lmdp.core.model import build_model, load_model_package, save_model_package
-from lmdp.core.generate.simple import is_correct, sample
+from lmdp.core.generate.simple import sample
+from lmdp.core.train.rlvr.verify import check_runners, score
 from lmdp.core.train.align.train_step import dpo_eval_step, dpo_train_step
 from lmdp.core.train.rlvr.train_step import rlvr_train_step
 from lmdp.core.train.checkpoint import (
@@ -77,24 +80,35 @@ def run_stage(paths, logger):
     logger.info("Стадия %s | device: %s", stage, get_device_info(device))
 
     tokenizer = PreTrainedTokenizerFast.from_pretrained((data_dir / "tokenizer").as_posix())
-    model = build_model(config.model)
-    inputs = {"data": data_dir, "model_config": paths.work_dir("model") / "config.json"}
+    inputs = {"data": data_dir, "model_config": paths.configs / "model.yaml"}
+
+    # Контекст модели растёт вместе со стадиями и не уменьшается: RoPE строится под него.
+    # config_hash выше уже посчитан, поэтому чекпоинты стадий без растяжения не меняются
+    sequence = config.model.sequence
+    sequence.max_length = max(sequence.max_length, cfg.max_len)
 
     # Все стадии после pt продолжают веса предыдущей
-    reference = None
+    source = None
     if stage != "pt":
-        previous = paths.model_file(paths.prev_stage)
+        previous = paths.model_dir(paths.prev_stage)
         source, _ = load_model_package(previous)
-        model.load_state_dict(source.state_dict())
+        sequence.max_length = max(sequence.max_length, source.context_length)
         inputs["previous_model"] = previous
+
+    model = build_model(config.model)
+    reference = None
+    if source is not None:
+        model.load_state_dict(source.state_dict())
         if stage in ("align", "rlvr"):  # замороженная копия для DPO и KL
             if cfg.beta is None:
                 raise ValueError(f"Для стадии {stage} нужен параметр beta")
-            reference = copy.deepcopy(source).to(device).eval().requires_grad_(False)
+            reference = copy.deepcopy(model).to(device).eval().requires_grad_(False)
     model.to(device).train()
 
     optimizer = build_optimizer(config, model)
     train_ds, val_ds, collate = _datasets(stage, data_dir, cfg, tokenizer)
+    if stage == "rlvr":
+        check_runners(train_ds + val_ds)  # без Docker падаем сразу, а не посреди обучения
     batch_size = 1 if stage == "rlvr" else cfg.batch_size  # в rlvr батч — это group_size
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate)
     val_loader = DataLoader(val_ds, batch_size=batch_size, collate_fn=collate)
@@ -110,6 +124,16 @@ def run_stage(paths, logger):
 
     setup_mlflow(work_dir / "mlflow", config, f"{stage}_run", stage)
     data_iter = iter(train_loader)
+    step_windows: list[int] = []  # окна текущего шага (все микро-батчи)
+
+    def describe_window(idx: int) -> dict:
+        start = train_ds[idx]["input_ids"][:100].tolist()
+        return train_ds.describe(idx) | {"text": tokenizer.decode(start, skip_special_tokens=False)}
+
+    anomalies = None
+    if stage in (*TEXT_STAGES, "sft"):
+        anomalies = AnomalyLog(paths.run / "manifests" / stage / "anomalies.jsonl",
+                               describe_window, cfg.warmup_steps)
 
     def next_batch():
         nonlocal data_iter
@@ -123,6 +147,8 @@ def run_stage(paths, logger):
         batch = next_batch()
         if stage == "rlvr":
             return rlvr_train_step(model, reference, batch, tokenizer, cfg, config.model.sequence.max_length, device)
+        if "window" in batch:
+            step_windows.extend(batch.pop("window").tolist())
         batch = {k: v.to(device) for k, v in batch.items()}
         if stage == "align":
             loss, metrics = dpo_train_step(model, reference, **batch, beta=cfg.beta,
@@ -133,6 +159,11 @@ def run_stage(paths, logger):
         return step_fn(model, batch, cfg.gradient_accumulation_steps)
 
     def on_step(step, loss, lr, grad_norm, elapsed, metrics):
+        if anomalies is not None:
+            reason = anomalies.check(step, loss, grad_norm, step_windows)
+            if reason:
+                logger.warning("Аномалия на шаге %d: %s -> %s", step, reason, anomalies.path)
+        step_windows.clear()
         if step % 10 == 0:
             logger.info("Step %d | loss=%.4f | lr=%.2e | grad=%.2f", step, loss, lr, grad_norm)
             mlflow.log_metrics({"train_loss": loss, "lr": lr, "grad_norm": grad_norm}, step=step)
@@ -142,7 +173,7 @@ def run_stage(paths, logger):
                         config_hash=config_hash)
         cleanup_old_checkpoints(checkpoint_dir, keep_last=KEEP_CHECKPOINTS)
 
-    def evaluate(step):
+    def evaluate(step, metric="val_loss"):
         """Чем меньше, тем лучше: loss, а для rlvr — доля нерешённых задач."""
         total, count = 0.0, 0
         for batch in val_loader:
@@ -152,9 +183,9 @@ def run_stage(paths, logger):
                                            config.model.sequence.max_length, stop, 0, device)
                 start = len(batch["prompt_ids"])
                 text = tokenizer.decode(tokens[0, start:][generated[0, start:]].tolist(), skip_special_tokens=True)
-                result = 1.0 - is_correct(text, batch["answer"])
+                result = 1.0 - score([text], batch)[0]
             else:
-                batch = {k: v.to(device) for k, v in batch.items()}
+                batch = {k: v.to(device) for k, v in batch.items() if k != "window"}
                 if stage == "align":
                     result = dpo_eval_step(model, reference, **batch, beta=cfg.beta)[0]
                 elif stage == "sft":
@@ -166,8 +197,11 @@ def run_stage(paths, logger):
                 break
         model.train()
         loss = total / max(count, 1)
-        logger.info("Eval @%d | val=%.4f", step, loss)
-        mlflow.log_metrics({"val_loss": loss}, step=step)
+        values = {metric: loss}
+        if stage in (*TEXT_STAGES, "sft"):  # perplexity это та же loss в другой шкале
+            values[metric.replace("loss", "perplexity")] = math.exp(min(loss, 50.0))
+        logger.info("Eval @%d | %s", step, " | ".join(f"{k}={v:.4f}" for k, v in values.items()))
+        mlflow.log_metrics(values, step=step)
         return loss
 
     results = run_training_loop(
@@ -184,10 +218,10 @@ def run_stage(paths, logger):
     # Выбор весов после обучения: среднее и каждый из последних чекпоинтов сравниваются на val
     averaged, used_steps = average_checkpoints(checkpoint_dir, config_hash, keep_last=KEEP_CHECKPOINTS)
     model.load_state_dict(averaged)
-    scores = {"average": evaluate(results["total_steps"])}
+    scores = {"average": evaluate(results["total_steps"], "candidate_loss")}
     for step in used_steps:
         load_checkpoint(checkpoint_dir, step, model)
-        scores[f"step_{step}"] = evaluate(step)
+        scores[f"step_{step}"] = evaluate(step, "candidate_loss")
     best = min(scores, key=scores.get)
     if best == "average":
         model.load_state_dict(averaged)
@@ -197,13 +231,13 @@ def run_stage(paths, logger):
     mlflow.end_run()
 
     model.to("cpu")
-    output = save_model_package(model, config.model, paths.model_file(), tokenizer)
+    output = save_model_package(model, config.model, paths.model_dir(), tokenizer)
     logger.info("Модель (%s) -> %s", best, output)
 
     metrics = {
         "total_steps": results["total_steps"], "total_tokens": results["total_tokens"],
         "final_loss": results["final_loss"], "best_val_loss": results["best_val_loss"],
-        "averaged_steps": used_steps, "selected": best, "val_by_candidate": scores,
+        "averaged_steps": used_steps, "selected": best, "parameters": sum(p.numel() for p in model.parameters()), "val_by_candidate": scores,
     }
     return inputs, {"model": output}, metrics
 

@@ -23,6 +23,8 @@ class GroupedQueryAttention(nn.Module):
     Экономия: K/V проекции уже в (num_heads / num_kv_heads) раз,
     и внимание считается над меньшим числом K/V-голов (до repeat).
     """
+    supports_cache = True
+
     def __init__(
         self,
         hidden_size: int,                   # C — размер эмбеддинга
@@ -57,7 +59,8 @@ class GroupedQueryAttention(nn.Module):
         # RoPE применяется к Q и K (позиционная информация), не к V.
         self.rope = rope
 
-    def forward(self, x: torch.Tensor, block_mask: BlockMask | None = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, block_mask: BlockMask | None = None,
+                past: tuple[torch.Tensor, torch.Tensor] | None = None, use_cache: bool = False):
         # x: (B, T, C)
         B, T, C = x.shape
 
@@ -75,11 +78,20 @@ class GroupedQueryAttention(nn.Module):
         k = self.k_norm(k)
 
         # --- 3. RoPE (только Q и K) ---
+        # новые токены стоят после тех, что уже лежат в кэше
+        past_len = past[0].shape[2] if past is not None else 0
         if self.rope is not None:
-            q = self.rope(q)
-            k = self.rope(k)
+            q = self.rope(q, offset=past_len)
+            k = self.rope(k, offset=past_len)
 
+        # RMSNorm под autocast возвращает float32, а V остаётся в bfloat16: вниманию нужен один тип
         q, k = q.to(v.dtype), k.to(v.dtype)
+
+        # --- KV-кэш: склеиваем по длине ДО размножения голов, так он занимает меньше памяти ---
+        if past is not None:
+            k = torch.cat([past[0], k], dim=2)
+            v = torch.cat([past[1], v], dim=2)
+        present = (k, v) if use_cache else None
 
         # --- 4. Расширение K/V под число Q-голов ---
         # repeats = H / KV — сколько Q-голов делят одну пару K/V.
@@ -97,8 +109,15 @@ class GroupedQueryAttention(nn.Module):
         # Обе функции возвращают (B, n_heads, T, head_dim).
         if block_mask is not None:
             attn_output = _flex_attention(q, k, v, block_mask=block_mask)
-        else:
+        elif past_len == 0:
             attn_output = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        elif T == 1:
+            # один новый токен видит весь кэш: маска не нужна (is_causal=True показал бы только первый ключ)
+            attn_output = F.scaled_dot_product_attention(q, k, v)
+        else:
+            # несколько новых токенов поверх кэша: i-й видит кэш и новые до себя включительно
+            mask = torch.ones(T, past_len + T, dtype=torch.bool, device=x.device).tril(past_len)
+            attn_output = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
 
         # --- 6. Склейка голов и выход ---
         # transpose(1, 2) -> (B, T, n_heads, head_dim)
@@ -107,4 +126,5 @@ class GroupedQueryAttention(nn.Module):
         attn_output = attn_output.transpose(1, 2).contiguous().view(B, T, C)
 
         # Финальная линейная проекция в hidden_size
-        return self.output_layer(attn_output)
+        output = self.output_layer(attn_output)
+        return (output, present) if use_cache else output

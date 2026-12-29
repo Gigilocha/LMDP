@@ -1,0 +1,35 @@
+# Инструкции. Токенизатор берётся из pt
+sft:
+  target_tokens: 60_000_000
+  context_length: 1024
+
+  languages:
+    code:
+      share: 0.6
+      profile: code
+      chars_per_token: 3.0
+      sources:
+        - {source_type: sft, format: fields, name: magicoder_python, kind: hf,
+           location: "ise-uiuc/Magicoder-OSS-Instruct-75K", split: train, revision: main,
+           instruction_field: problem, response_field: solution, license: mit, weight: 0.4,
+           filters: [{field: lang, value: python}]}
+        - {source_type: sft, format: fields, name: evol_code, kind: hf,
+           location: "nickrosh/Evol-Instruct-Code-80k-v1", split: train, revision: main,
+           instruction_field: instruction, response_field: output, license: cc-by-nc-sa-4.0, weight: 0.6}
+
+    ru:
+      share: 0.2
+      profile: prose
+      chars_per_token: 3.0
+      sources:
+        - {source_type: sft, format: messages, name: t_wix, kind: hf, location: "t-tech/T-Wix",
+           split: train, messages_field: messages, revision: main, license: apache-2.0, weight: 1.0}
+
+    en:
+      share: 0.2
+      profile: prose
+      chars_per_token: 3.0
+      sources:
+        - {source_type: sft, format: messages, name: smol_smoltalk, kind: hf,
+           location: "HuggingFaceTB/smol-smoltalk", split: train, messages_field: messages,
+           revision: main, license: apache-2.0, weight: 1.0}

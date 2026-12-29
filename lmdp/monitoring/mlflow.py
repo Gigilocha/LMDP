@@ -10,7 +10,11 @@ def setup_mlflow(mlflow_dir: Path, config, run_name, stage="pt"):
     db_path = (mlflow_dir / "mlflow.db").resolve()
     mlflow.set_tracking_uri(f"sqlite:///{db_path.as_posix()}")
     
-    mlflow.start_run(run_name=run_name)
+    # после перезапуска дописываем тот же run, иначе график распадается на куски
+    id_file = mlflow_dir / "run_id"
+    run_id = id_file.read_text().strip() if id_file.exists() else None
+    run = mlflow.start_run(run_id=run_id, run_name=None if run_id else run_name)
+    id_file.write_text(run.info.run_id)
     mlflow.set_tags({"stage": stage})
     # Базовые параметры модели и обучения
     params = {

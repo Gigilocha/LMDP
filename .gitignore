@@ -1,9 +1,9 @@
 dump/
 cache/
 run_*/
-models/
 .env
 __pycache__/
 *.pyc
 *.egg-info/
 NOTES.md
+dump.lock

@@ -1,6 +1,7 @@
 import torch
 import math
 import numpy as np
+import pyarrow.parquet as pq
 from pathlib import Path
 from lmdp.monitoring.logger import get_logger
 from lmdp.monitoring.progress import progress_bar
@@ -15,50 +16,48 @@ def compute_perplexity(
     batch_size: int = 4,
     device: str = "cuda",
     max_batches: int | None = None,
-) -> float:
+) -> dict[str, float]:
     """
-    Считает Perplexity на валидационном сете (val.bin).
+    Perplexity на val.bin: общая и по каждому языку (языки берутся из index.parquet).
     """
     logger.info("Подсчет Perplexity на %s...", val_bin_path)
     
-    data = np.memmap(val_bin_path, dtype=np.int16, mode='r')
-    num_windows = len(data) // context_length
-    
+    data = np.memmap(val_bin_path, dtype=np.int16, mode="r")
+    index = pq.read_table(Path(val_bin_path).with_name("index.parquet"),
+                          columns=["language", "start_offset", "length"]).to_pylist()
+    spans: dict[str, list[tuple[int, int]]] = {}
+    for doc in index:
+        spans.setdefault(doc["language"], []).append((doc["start_offset"], doc["length"]))
+
+    was_training = model.training
     model.eval()
-    total_loss = 0.0
-    total_tokens = 0
-    
-    num_to_process = num_windows if max_batches is None else min(num_windows, max_batches * batch_size)
-    
-    for i in progress_bar(range(0, num_to_process, batch_size), desc="Perplexity (батчи)"):
-        batch_windows = []
-        for j in range(batch_size):
-            if i + j >= num_to_process:
+    losses: dict[str, tuple[float, int]] = {}
+    for language, docs in sorted(spans.items()):
+        # окна из документов одного языка, подряд
+        limit = None if max_batches is None else max(1, max_batches // len(spans)) * batch_size * context_length
+        parts, size = [], 0
+        for start, length in docs:
+            parts.append(data[start:start + length])
+            size += length
+            if limit is not None and size >= limit:
                 break
-            start = (i + j) * context_length
-            end = start + context_length
-            batch_windows.append(data[start:end])
-            
-        if not batch_windows:
-            break
-            
-        input_ids = torch.tensor(np.array(batch_windows), dtype=torch.long).to(device)
-        
-        labels = input_ids.clone()
-        labels[:, :-1] = input_ids[:, 1:]
-        labels[:, -1] = -100
-        
-        logits = model(input_ids)
-        
-        loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-100, reduction='sum')
-        loss = loss_fn(logits.view(-1, logits.size(-1)), labels.view(-1))
-        
-        total_loss += loss.item()
-        total_tokens += (labels != -100).sum().item()
-        
-    avg_loss = total_loss / total_tokens if total_tokens > 0 else 0.0
-    perplexity = math.exp(avg_loss)
-    
-    logger.info("  Средний Loss: %.4f, Perplexity: %.2f", avg_loss, perplexity)
-    model.train() # Возвращаем модель в режим обучения
-    return perplexity
+        tokens = np.concatenate(parts)[:limit]
+        windows = tokens[:len(tokens) // context_length * context_length].reshape(-1, context_length)
+
+        loss_sum, count = 0.0, 0
+        for i in progress_bar(range(0, len(windows), batch_size), desc=f"Perplexity {language}"):
+            input_ids = torch.from_numpy(windows[i:i + batch_size].astype(np.int64)).to(device)
+            logits = model(input_ids)[:, :-1]
+            labels = input_ids[:, 1:]
+            loss_sum += torch.nn.functional.cross_entropy(
+                logits.reshape(-1, logits.size(-1)).float(), labels.reshape(-1), reduction="sum").item()
+            count += labels.numel()
+        if count:
+            losses[language] = (loss_sum, count)
+    model.train(was_training)
+
+    result = {f"perplexity_{lang}": math.exp(total / count) for lang, (total, count) in losses.items()}
+    total, count = map(sum, zip(*losses.values())) if losses else (0.0, 0)
+    result["perplexity"] = math.exp(total / count) if count else 0.0
+    logger.info("  %s", ", ".join(f"{k}={v:.2f}" for k, v in result.items()))
+    return result

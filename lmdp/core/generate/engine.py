@@ -48,7 +48,8 @@ def generate_text(
         if tid is not None and tid != tokenizer.unk_token_id:
             stop_ids.add(tid)
 
-    # KV Cache
+    # KV-кэш: если модель умеет, на каждом шаге считаем только новый токен
+    use_cache = getattr(model, "supports_cache", False)
     past_key_values = None
     
     max_len = getattr(model, "context_length", 512)
@@ -60,23 +61,12 @@ def generate_text(
             finish = "context"
             break
 
-        # --- ЛОГИКА KV CACHE ---
-        if past_key_values is None:
-            # Первый шаг: подаем весь промпт
-            current_input_ids = generated
+        if use_cache:
+            # первый шаг: весь промпт, дальше только последний токен
+            current = generated if past_key_values is None else generated[:, -1:]
+            logits, past_key_values = model(current, past_key_values=past_key_values, use_cache=True)
         else:
-            # Последующие шаги: подаем только последний сгенерированный токен
-            current_input_ids = generated[:, -1:]
-
-        # Forward
-        # KV-кэша в модели пока нет: каждый раз подаём всю последовательность
-        outputs = model(generated)
-        
-        if isinstance(outputs, tuple):
-            logits, past_key_values = outputs
-        else:
-            logits = outputs
-            past_key_values = None # Если модель не поддерживает кэш
+            logits = model(generated)
 
         next_token_logits = logits[:, -1, :]
         

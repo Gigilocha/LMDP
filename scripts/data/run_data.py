@@ -10,9 +10,8 @@ from lmdp.monitoring.manifest import write_final_manifest
 from lmdp.settings.cli import create_pipeline_parser, STEPS
 from lmdp.settings.load import get_config
 from lmdp.monitoring.logger import setup_logger, get_logger
-from lmdp.monitoring.idempotence import build_step_config_hash, tokenizer_fingerprint, should_skip_step, get_config_hash
+from lmdp.monitoring.idempotence import build_step_config_hash, tokenizer_fingerprint, should_skip_step
 from lmdp.monitoring.data_manifests.pipeline_manifest import (
-    build_pipeline_manifest,
     extract_step_summary,
     build_data_flow,
 )
@@ -79,6 +78,8 @@ def artifacts_ok(root: Path, stage: str, step: str) -> bool:
                        for s in ("train", "val"))
         return all((dataset_dir(root, s) / "data.bin").exists()
                    for s in ("train", "val"))
+    if step == "cleaning":
+        return any((root / "cleaned").rglob(shard_glob_pattern()))
     return True
 
 
@@ -98,61 +99,26 @@ def list_steps_status(env, root: Path, stage: str, config) -> None:
         logger.info("  %s: %s", STEP_LABELS[step], status)
 
 
-def build_and_write_pipeline_manifest(env, stage: str, config):
-    """Собирает итоговый манифест из манифестов шагов в stages_manifests_dir."""
-    manifests = {}
-    for step in STEPS:
-        path = step_manifest_for(env, step) # <--- Используем ту же функцию
-        if path.exists():
-            manifests[step] = read_manifest(path)
-        else:
-            manifests[step] = None
-
-    missing = [s for s, m in manifests.items() if not m]
-    if missing:
-        logger.error("Отсутствуют манифесты шагов: %s", ", ".join(missing))
-        return False
-
-    steps = {s: extract_step_summary(m, s) for s, m in manifests.items()}
-    data_flow = build_data_flow(manifests["cleaning"], manifests["tokenizer"],
-                                manifests["tokenization"], manifests["dataset"])
-
-    pipeline_id = manifests["cleaning"].get(
-        "run_id", datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S"))
-    config_hash = get_config_hash({
-        "stage": stage,
-        "steps": {s: m["config_hash"] for s, m in manifests.items()},
-    })
-    metadata = {
-        "script_version": "2.0.0",
-        "python_version": sys.version.split()[0],
-        "platform": sys.platform,
+def summarize_steps(env) -> dict:
+    """Сводка по шагам для data.json (раньше это был отдельный pipeline_manifest)."""
+    manifests = {step: read_manifest(path) for step in STEPS
+                 if (path := step_manifest_for(env, step)).exists()}
+    return {
+        "steps": {step: extract_step_summary(m, step) for step, m in manifests.items()},
+        "data_flow": build_data_flow(manifests.get("cleaning"), manifests.get("tokenizer"),
+                                     manifests.get("tokenization"), manifests.get("dataset")),
     }
-
-    manifest = build_pipeline_manifest(
-        pipeline_id=pipeline_id,
-        stage=stage,
-        config_hash=config_hash,
-        steps=steps,
-        data_flow=data_flow,
-        metadata=metadata,
-    )
-    output_path = env.stages_manifests_dir / "pipeline_manifest.json"
-    write_manifest(output_path, manifest)
-    logger.info("Итоговый манифест записан: %s", output_path)
-    return True
 
 
 def reuse_pt_tokenizer(paths: Paths) -> None:
     """Токенизатор обучается только на pt, остальные стадии берут его копию."""
-    source = paths.work_dir("data", stage="pt")
-    target = paths.work_dir("data")
-    manifest = source / "manifests" / "tokenizer_manifest.json"
-    if not manifest.exists():
+    source = paths.work_dir("data", stage="pt") / "tokenizer"
+    manifest = paths.data_manifests_dir("pt") / "tokenizer_manifest.json"
+    if not manifest.exists() or not source.exists():
         raise FileNotFoundError(f"Нет токенизатора стадии pt: {manifest}. Сначала прогони pt.")
-    shutil.copytree(source / "tokenizer", target / "tokenizer", dirs_exist_ok=True)
-    (target / "manifests").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(manifest, target / "manifests" / manifest.name)
+    shutil.copytree(source, paths.work_dir("data") / "tokenizer", dirs_exist_ok=True)
+    paths.data_manifests_dir().mkdir(parents=True, exist_ok=True)
+    shutil.copy2(manifest, paths.data_manifests_dir() / manifest.name)
 
 
 def main() -> int:
@@ -178,6 +144,8 @@ def main() -> int:
         raise
     if not dry:
         work = paths.work_dir("data")
+        if args.stage != "rlvr" and code == 0:
+            info["metrics"] = summarize_steps(data_env(args.stage))
         write_final_manifest(
             paths.manifest("data"), status="completed" if code == 0 else "failed",
             outputs={"dataset": work / "dataset", "tokenizer": work / "tokenizer"},
@@ -252,14 +220,6 @@ def run_pipeline(args) -> int:
             return 1
         if step == "tokenizer":
             tok_fp = read_tokenizer_fp(env)
-
-    if completed and not args.dry_run:
-        logger.info("=" * 70)
-        logger.info("СБОРКА ИТОГОВОГО МАНИФЕСТА (stage=%s)", args.stage)
-        try:
-            build_and_write_pipeline_manifest(env, args.stage, config)
-        except Exception:
-            logger.warning("Не удалось собрать pipeline_manifest.json", exc_info=True)
 
     logger.info("=" * 70)
     logger.info("ПАЙПЛАЙН ЗАВЕРШЕН: %d/%d шагов за %.1fs",
