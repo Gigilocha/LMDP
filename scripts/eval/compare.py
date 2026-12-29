@@ -21,10 +21,14 @@ from scripts.eval.common import load, run_parser
 
 def hf_generator(model, tokenizer, device: str, max_new_tokens: int):
     def generate(prompt: str) -> str:
-        inputs = tokenizer(prompt, return_tensors="pt").to(device)
+        # SmolLM2 на переносе в конце промпта сразу выдаёт конец текста:
+        # отдаём промпт без него, а из ответа убираем перенос, который уже есть в промпте
+        stripped = prompt.rstrip("\n")
+        inputs = tokenizer(stripped, return_tensors="pt").to(device)
         output = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
                                 pad_token_id=tokenizer.eos_token_id)
-        return tokenizer.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        text = tokenizer.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        return text.removeprefix("\n") if stripped != prompt else text
 
     return generate
 
