@@ -6,6 +6,10 @@ __pycache__/
 *.pyc
 *.egg-info/
 NOTES.md
+ROADMAP.md
+lid.176.ftz
 dump.lock
 *.db
 mlruns/
+experiments/holdout/
+experiments/baselines/answers/

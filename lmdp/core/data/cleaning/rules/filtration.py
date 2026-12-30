@@ -1,3 +1,5 @@
+import ast
+import warnings
 from lmdp.core.data.cleaning.rules.comments import is_known_letter
 from typing import Callable
 
@@ -100,4 +102,14 @@ def language_id(text: str, expected_lang: str, min_confidence: float, sample_cha
         return None
     if detected != expected_lang:
         return None
+    return text
+
+# Выкидывает код, который не разбирается Python 3 (Python 2, обрывки файлов)
+def python_syntax(text: str) -> str | None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # старые escape-последовательности это не ошибка
+        try:
+            ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return None
     return text

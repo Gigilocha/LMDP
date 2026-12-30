@@ -8,7 +8,7 @@ import torch
 from lmdp.core.eval.benchmarks.code_bench import load_tasks, run_code_benchmark
 from lmdp.core.eval.generator import greedy_generator
 from lmdp.core.eval.sandbox import check_runner
-from lmdp.core.eval.texts import save_eval_texts
+from lmdp.core.eval.holdout import measure_holdout
 from lmdp.core.generate.engine import generate_text
 from lmdp.monitoring.manifest import write_final_manifest
 from lmdp.monitoring.logger import setup_logger
@@ -60,7 +60,7 @@ def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
     from lmdp.settings.device import resolve_device
 
     from lmdp.settings.load import load_eval_config
-    from lmdp.core.eval.metrics import compute_perplexity
+    from lmdp.core.eval.metrics import compute_perplexity, measure_retention, save_probe
     from lmdp.core.eval import tasks
     from lmdp.monitoring.telemetry import TelemetryCollector, TelemetryConfig
     from lmdp.core.model.loader import load_model_package
@@ -103,8 +103,18 @@ def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
         outputs["samples"] = write_samples(paths, model, tokenizer, config, device)
         logger.info("Примеры генерации: %s", outputs["samples"])
 
-    if val_bin.exists() and tokenizer is not None:
-        save_eval_texts(val, tokenizer, paths.run / "eval_texts.jsonl")  # для compare.py
+    if tokenizer is not None:
+        try:  # без сети эти метрики пропускаются, остальные не теряются
+            metrics |= measure_holdout(model, tokenizer, model.context_length, device,
+                                       paths.run.parent.parent / "holdout")
+        except Exception as error:
+            logger.exception("Независимый набор не посчитан")
+            skipped.append(f"holdout: {error}")
+
+    # забывание: эта модель на пробах своей и всех прошлых стадий
+    probes = paths.run / "probes"
+    save_probe(val, probes / f"{paths.stage}.jsonl")
+    metrics |= measure_retention(model, probes, device)
 
     if rules.code_benchmark.enabled:
         run_code(paths, model, tokenizer, rules.code_benchmark, device, metrics, skipped, logger)

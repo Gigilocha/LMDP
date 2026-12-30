@@ -31,6 +31,7 @@ class CodeRules(BaseModel):
     make_min_length: RuleConfig | None = None
     code_quality: RuleConfig | None = None
     foreign_comments: RuleConfig | None = None
+    python_syntax: RuleConfig | None = None
     normalize_newlines: RuleConfig | None = None
     unicode_nfc: RuleConfig | None = None
     strip_control: RuleConfig | None = None

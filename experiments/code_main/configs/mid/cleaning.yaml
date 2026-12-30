@@ -37,5 +37,6 @@ mid:
     make_min_length: {enabled: true, min_chars: 512}
     foreign_comments: {enabled: true, max_foreign_ratio: 0.2}
     code_quality: {enabled: true, min_ascii_ratio: 0.7, min_punct_ratio: 0.05}
+    python_syntax: {enabled: true}
 
   

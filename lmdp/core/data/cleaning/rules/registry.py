@@ -21,6 +21,7 @@ from lmdp.core.data.cleaning.rules.comments import foreign_comments
 from lmdp.core.data.cleaning.rules.filtration import (
     quality,
     code_quality,
+    python_syntax,
     language_id,
     make_min_length
 )
@@ -64,6 +65,7 @@ REGISTRY: dict[str, Callable[..., Rule]] = {
     "quality":             lambda **kw: partial(quality, **kw),
     "code_quality":        lambda **kw: partial(code_quality, **kw),
     "foreign_comments":    lambda **kw: partial(foreign_comments, **kw),
+    "python_syntax":       lambda **kw: partial(python_syntax, **kw),
 
     # language_id: expected_lang подставит Cleaner, остальное — из YAML
     "language_id":         lambda **kw: partial(language_id, **kw),
@@ -78,6 +80,7 @@ REGISTRY_ORDER: list[str] = [
     "strip_control", 
     "foreign_comments",
     "code_quality",
+    "python_syntax",
     "strip_html", 
     "spacelike", 
     "spaces",

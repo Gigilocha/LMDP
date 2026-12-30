@@ -1,6 +1,7 @@
-# Данные mid: другие источники, чтобы не перечитывать то же, что видел pt
+# 70% новые источники, 30% те же, что в pt, чтобы не забывать.
+# Имена старых источников совпадают с pt: от имени зависит id документа, а от id деление на train и val
 mid:
-  target_tokens: 200_000_000
+  target_tokens: 500_000_000
   context_length: 1024
 
   languages:
@@ -10,7 +11,10 @@ mid:
       chars_per_token: 3.0
       sources:
         - {source_type: pt, name: codeparrot_clean, kind: hf, location: "codeparrot/codeparrot-clean",
-           split: train, text_field: content, revision: main, license: mixed, weight: 1.0}
+           split: train, text_field: content, revision: main, license: mixed, weight: 0.7}
+        - {source_type: pt, name: stack_v3_python, kind: hf, location: "HuggingFaceCode/stack-v3-train",
+           split: train, revision: main, license: odc-by, weight: 0.3,
+           filters: [{field: language, value: Python}]}
 
     ru:
       share: 0.2
@@ -19,7 +23,10 @@ mid:
       sources:
         - {source_type: pt, name: ru_wikipedia, kind: hf, location: "wikimedia/wikipedia",
            subset: 20231101.ru, split: train, text_field: text, revision: main,
-           license: cc-by-sa-3.0, weight: 1.0}
+           license: cc-by-sa-3.0, weight: 0.7}
+        - {source_type: pt, name: ru_fineweb, kind: hf, location: "HuggingFaceFW/fineweb-2",
+           subset: rus_Cyrl, split: train, text_field: text,
+           revision: af9c13333eb981300149d5ca60a8e9d659b276b9, license: odc-by, weight: 0.3}
 
     en:
       share: 0.2
@@ -28,4 +35,6 @@ mid:
       sources:
         - {source_type: pt, name: cosmopedia, kind: hf, location: "HuggingFaceTB/smollm-corpus",
            subset: cosmopedia-v2, split: train, text_field: text, revision: main,
-           license: odc-by, weight: 1.0}
+           license: odc-by, weight: 0.7}
+        - {source_type: pt, name: en_fineweb_edu, kind: hf, location: "HuggingFaceFW/fineweb-edu",
+           split: train, text_field: text, revision: main, license: odc-by, weight: 0.3}
