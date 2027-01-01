@@ -1,4 +1,4 @@
-# code_main: маленькая модель для Python с нуля
+# code/main: маленькая модель для Python с нуля
 
 ## Цель
 
@@ -86,6 +86,6 @@ perplexity между разными токенизаторами несравн
 ## Воспроизведение
 
     uv sync
-    uv run python -m scripts.main --experiment code_main           # новый запуск
-    uv run python -m scripts.main --experiment code_main --run 1   # продолжить
-    uv run python -m scripts.eval.compare --experiment code_main --run 1
+    uv run python -m scripts.main --experiment code/main           # новый запуск
+    uv run python -m scripts.main --experiment code/main --run 1   # продолжить
+    uv run python -m scripts.eval.compare --experiment code/main --run 1
