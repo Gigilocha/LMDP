@@ -1,0 +1,7 @@
+# Свободное продолжение: модель дописывает текст. Берутся первые num_samples из eval.yaml
+prompts:
+  - "def fibonacci(n):\n"
+  - "Москва — это"
+  - "import os\n\ndef read_file(path):\n"
+  - "The main idea of machine learning is"
+  - "# Сортировка списка пузырьком\ndef bubble_sort(items):\n"

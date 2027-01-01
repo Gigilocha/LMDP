@@ -1,0 +1,8 @@
+# Оценка стадии mid: что включено, то и считается
+mid_eval:
+  perplexity: {enabled: true, batch_size: 4, max_batches: 3000}
+  holdout: {enabled: true}
+  retention: {enabled: true}
+  generation_samples: {enabled: true, num_samples: 5}
+  benchmark: {enabled: false}
+  code_benchmark: {enabled: false}

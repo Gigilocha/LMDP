@@ -1,4 +1,4 @@
-dump/
+dump*/
 cache/
 run_*/
 .env
@@ -11,5 +11,3 @@ lid.176.ftz
 dump.lock
 *.db
 mlruns/
-experiments/holdout/
-experiments/baselines/answers/

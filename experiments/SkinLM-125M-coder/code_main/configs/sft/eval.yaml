@@ -1,0 +1,9 @@
+# Оценка стадии sft: что включено, то и считается
+sft_eval:
+  perplexity: {enabled: true, batch_size: 4, max_batches: 2000}
+  holdout: {enabled: true}
+  retention: {enabled: true}
+  generation_samples: {enabled: true, num_samples: 5}
+  benchmark: {enabled: false}
+  code_benchmark: {enabled: true, datasets: [humaneval, mbpp], max_new_tokens: 256, runner: docker}
+  instruction_following: {enabled: true, metric: rouge}

@@ -1,0 +1,11 @@
+# Оценка стадии rlvr: что включено, то и считается
+rlvr_eval:
+  perplexity: {enabled: false}
+  holdout: {enabled: true}
+  retention: {enabled: true}
+  generation_samples: {enabled: true, num_samples: 5}
+  benchmark: {enabled: false}
+  code_benchmark: {enabled: false}
+  instruction_following: {enabled: true, metric: rouge}
+  preference_accuracy: {enabled: true, max_pairs: 500}
+  verifiable_accuracy: {enabled: true, max_tasks: 200}

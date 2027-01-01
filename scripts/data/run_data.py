@@ -7,6 +7,7 @@ from pathlib import Path
 
 from lmdp.settings.paths import ALL_STAGES, Paths, data_env, dataset_dir, shard_glob_pattern, tokenizer_dir
 from lmdp.monitoring.manifest import write_final_manifest
+from lmdp.core.data.composition import composition, format_table
 from lmdp.settings.cli import create_pipeline_parser, STEPS
 from lmdp.settings.load import get_config
 from lmdp.monitoring.logger import setup_logger, get_logger
@@ -39,10 +40,11 @@ STEP_LABELS = {
 
 
 def step_manifest_for(env, step: str) -> Path:
+    if step == "tokenizer":
+        return env.tokenizer_manifest
     # Маппинг: имя шага -> имя файла манифеста
     manifest_names = {
         "cleaning": "cleaning_manifest.json",
-        "tokenizer": "tokenizer_manifest.json",
         "tokenization": "tokenized_manifest.json",  
         "dataset": "dataset_manifest.json",
     }
@@ -50,7 +52,7 @@ def step_manifest_for(env, step: str) -> Path:
 
 
 def read_tokenizer_fp(env) -> str | None:
-    manifest_path = env.stages_manifests_dir / "tokenizer_manifest.json"
+    manifest_path = env.tokenizer_manifest
     if not manifest_path.exists():
         return None
     manifest = read_manifest(manifest_path)
@@ -110,20 +112,29 @@ def summarize_steps(env) -> dict:
     }
 
 
+def move_old_tokenizer_manifest(paths: Paths) -> None:
+    """Раньше манифест копировался в каждую стадию: оставляем один на уровне запуска."""
+    for old in sorted((paths.run / "manifests").glob("*/data/tokenizer_manifest.json"),
+                      key=lambda p: p.parent.parent.name != "pt"):
+        if not paths.tokenizer_manifest.exists() and old.parent.parent.name == "pt":
+            old.replace(paths.tokenizer_manifest)
+        elif paths.tokenizer_manifest.exists():
+            old.unlink()
+
+
 def reuse_pt_tokenizer(paths: Paths) -> None:
     """Токенизатор обучается только на pt, остальные стадии берут его копию."""
     source = paths.work_dir("data", stage="pt") / "tokenizer"
-    manifest = paths.data_manifests_dir("pt") / "tokenizer_manifest.json"
+    manifest = paths.tokenizer_manifest
     if not manifest.exists() or not source.exists():
         raise FileNotFoundError(f"Нет токенизатора стадии pt: {manifest}. Сначала прогони pt.")
     shutil.copytree(source, paths.work_dir("data") / "tokenizer", dirs_exist_ok=True)
-    paths.data_manifests_dir().mkdir(parents=True, exist_ok=True)
-    shutil.copy2(manifest, paths.data_manifests_dir() / manifest.name)
 
 
 def main() -> int:
     args = create_pipeline_parser().parse_args()
     paths = Paths(args.stage)
+    move_old_tokenizer_manifest(paths)
     info = {"project": "data", "stage": args.stage, "inputs": {"configs": paths.configs}}
     dry = args.dry_run or args.list_stages
     try:
@@ -146,6 +157,9 @@ def main() -> int:
         work = paths.work_dir("data")
         if args.stage != "rlvr" and code == 0:
             info["metrics"] = summarize_steps(data_env(args.stage))
+            made = composition(work / "dataset", get_config(args.stage).data.languages)
+            info["metrics"]["composition"] = made
+            logger.info("\n%s", "\n".join(format_table(made)))
         write_final_manifest(
             paths.manifest("data"), status="completed" if code == 0 else "failed",
             outputs={"dataset": work / "dataset", "tokenizer": work / "tokenizer"},

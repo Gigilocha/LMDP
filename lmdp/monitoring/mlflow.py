@@ -1,32 +1,33 @@
-"""MLflow. База одна на все эксперименты и лежит в experiments/: dump стирается, а графики нужны."""
+"""MLflow. База своя у каждого запуска и лежит рядом с его результатами."""
 from pathlib import Path
 
 import mlflow
 from mlflow.exceptions import MlflowException
 
-
-def database_uri(experiments_dir: Path) -> str:
-    return f"sqlite:///{(experiments_dir / 'mlflow.db').resolve().as_posix()}"
+from lmdp.settings.paths import experiment_name
 
 
-def setup_mlflow(run_dir: Path, stage: str, config) -> None:
+def database_uri(run_dir: Path) -> str:
+    return f"sqlite:///{(run_dir / 'mlflow.db').resolve().as_posix()}"
+
+
+def setup_mlflow(run_dir: Path, stage: str, config, config_hash: str) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    mlflow.set_tracking_uri(database_uri(run_dir))
     experiment_dir = run_dir.parent
-    mlflow.set_tracking_uri(database_uri(experiment_dir.parent))
-    name = f"{experiment_dir.name}/{run_dir.name}/{stage}"
 
-    # после перезапуска дописываем тот же run, иначе график распадается на куски
-    id_file = run_dir / "manifests" / stage / "mlflow_run_id"
-    run = None
-    if id_file.exists():
-        try:
-            run = mlflow.start_run(run_id=id_file.read_text().strip())
-        except MlflowException:
-            run = None  # базу удалили или перенесли
-    run = run or mlflow.start_run(run_name=name)
-    id_file.parent.mkdir(parents=True, exist_ok=True)
-    id_file.write_text(run.info.run_id)
+    # после перезапуска дописываем тот же run, иначе график распадается на куски.
+    # Если конфиг обучения другой, это новое обучение и новый run
+    found = mlflow.search_runs(experiment_ids=["0"], filter_string=f"attributes.run_name = '{stage}'",
+                               output_format="list")
+    previous = found[0] if found else None  # самый свежий
+    if previous and previous.data.tags.get("config_hash", config_hash) == config_hash:
+        mlflow.start_run(run_id=previous.info.run_id)
+    else:
+        mlflow.start_run(run_name=stage)
 
-    mlflow.set_tags({"experiment": experiment_dir.name, "run": run_dir.name, "stage": stage})
+    mlflow.set_tags({"experiment": experiment_name(experiment_dir), "run": run_dir.name, "stage": stage,
+                     "config_hash": config_hash})
     params = {
         "hidden_size": config.model.model.hidden_size,
         "num_layers": config.model.model.num_layers,

@@ -1,8 +1,9 @@
-"""report.md: всё о запуске в одном файле, собирается из манифестов."""
+"""README.md запуска: всё о нём в одном файле, собирается из манифестов."""
 from pathlib import Path
 
+from lmdp.core.data.composition import format_table
 from lmdp.monitoring.manifest import Manifest
-from lmdp.settings.paths import ALL_STAGES
+from lmdp.settings.paths import experiment_name, ALL_STAGES
 
 
 def _value(value) -> str:
@@ -26,7 +27,7 @@ def _data(flow: dict) -> list[str]:
 
 
 def write_report(run_dir: Path) -> Path:
-    lines = [f"# Отчёт: {run_dir.parent.name} / {run_dir.name}", ""]
+    lines = [f"# Отчёт: {experiment_name(run_dir.parent)} / {run_dir.name}", ""]
     for stage in ALL_STAGES:
         folder = run_dir / "manifests" / stage
         manifests = {}
@@ -46,8 +47,9 @@ def write_report(run_dir: Path) -> Path:
             lines += [f"### {project}: {manifest.status}{duration}{commit}", ""]
             metrics = dict(manifest.metrics)
             lines += _data(metrics.pop("data_flow", None) or {})
+            lines += format_table(metrics.pop("composition", None) or {})
             lines += _table(metrics)
 
-    output = run_dir / "report.md"
+    output = run_dir / "README.md"
     output.write_text("\n".join(lines), encoding="utf-8")
     return output

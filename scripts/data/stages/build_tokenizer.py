@@ -37,7 +37,7 @@ def main(stage: str = "pt") -> int:
     root = env.output_dir
     base_pt = env.output_dir
 
-    manifest_path = env.stages_manifests_dir / "tokenizer_manifest.json"
+    manifest_path = env.tokenizer_manifest
     config_hash = build_step_config_hash("pt", "tokenizer",
                                          data=config.data,
                                          cleaning=config.cleaning)

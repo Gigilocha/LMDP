@@ -1,8 +1,8 @@
 """Досчитывает то, чего ещё нет, и собирает comparison.md.
 
-python -m scripts.eval.compare --experiment code_main --run 1
+python -m scripts.eval.compare --experiment code/main --run 1
 
-Свои стадии берутся из их eval.json. Чужие модели считаются один раз и лежат в experiments/baselines.
+Свои стадии берутся из их eval.json. Чужие модели считаются один раз и лежат в dump/keep/baselines.
 """
 import argparse
 import json
@@ -11,20 +11,17 @@ from pathlib import Path
 
 from lmdp.core.eval.benchmarks.code_bench import load_tasks, run_code_benchmark, saved_results
 from lmdp.core.eval.generator import greedy_generator
-from lmdp.core.eval.holdout import SETS, measure_holdout
+from lmdp.core.eval.holdout import measure_holdout
 from lmdp.core.eval.metrics import measure_retention, save_probe
 from lmdp.core.eval.sandbox import check_runner
 from lmdp.core.model.loader import load_model_package
-from lmdp.monitoring.comparison import model_names, own_results, write_comparison
-from lmdp.settings.configs.eval import CodeBenchmarkRules
+from lmdp.monitoring.comparison import fresh, model_names, own_results, read_json, slug, write_comparison
+from lmdp.settings.configs.comparison import load_comparison
+from lmdp.settings.configs.eval import RULES as RULES_BY_STAGE
 from lmdp.settings.device import resolve_device
 from lmdp.settings.env import get_env_settings
-from lmdp.settings.paths import ALL_STAGES, PROJECT_ROOT, ExperimentPaths, Paths
-
-EXPERIMENTS = PROJECT_ROOT / "experiments"
-RULES = CodeBenchmarkRules()  # те же задачи и длина ответа, что в eval
-BASELINE_CONTEXT = 1024
-
+from lmdp.settings.load import read_yaml
+from lmdp.settings.paths import ALL_STAGES, ExperimentPaths, Paths, keep_dir, keep_root
 
 def hf_generator(model, tokenizer, device: str, max_new_tokens: int):
     def generate(prompt: str) -> str:
@@ -66,18 +63,25 @@ def benchmarks(results: dict, generate, tasks: dict, runner: str, folder: Path, 
         results[key] = result["pass@1"]
 
 
-def missing(results: dict, probes: Path) -> bool:
-    keys = [f"{name}_bpc_all" for name in SETS] + [f"{d}_pass@1" for d in RULES.datasets]
+def missing(results: dict, sets: list[str], probes: Path, datasets: list[str]) -> bool:
+    keys = [f"{name}_bpc_all" for name in sets] + [f"{d}_pass@1" for d in datasets]
     keys += [f"retention_{p.stem}" for p in probes.glob("*.jsonl")]
     return any(key not in results for key in keys)
+
+
+def stage_datasets(configs: Path, name: str) -> list[str]:
+    stage = name.split("_")[0]  # mid_v1 -> mid
+    path = configs / stage / "eval.yaml"
+    if not path.is_file():
+        return []
+    rule = RULES_BY_STAGE[stage](**read_yaml(path)[f"{stage}_eval"]).code_benchmark
+    return rule.datasets if rule.enabled else []
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--experiment", required=True)
     parser.add_argument("--run", type=int, help="по умолчанию последний")
-    parser.add_argument("--models", nargs="*", default=["HuggingFaceTB/SmolLM2-135M"])
-    parser.add_argument("--runner", choices=("docker", "local"), default="docker")
     parser.add_argument("--max-tasks", type=int, help="быстрая проба: результаты чужих моделей не сохраняются")
     parser.add_argument("--refresh", action="store_true", help="пересчитать чужие модели")
     args = parser.parse_args()
@@ -86,53 +90,71 @@ def main() -> None:
     if env.hf_token:
         os.environ.setdefault("HF_TOKEN", env.hf_token)
     experiment = ExperimentPaths(args.experiment)
+    config = load_comparison(experiment.configs)  # модели, тексты и метрики
+    sets, bench = list(config.holdout.sets), config.benchmarks
     run_dir = experiment.run_dir(args.run or experiment.next_run() - 1)
-    holdout = EXPERIMENTS / "holdout"
+    texts = experiment.cache / "holdout"
     device = resolve_device(env.device)
 
     # пробы стадий, чей eval прошёл до появления этой метрики; берутся из dump, пока он цел
-    probes = run_dir / "probes"
+    keep = keep_dir(run_dir)
+    probes = keep / "probes"
+    owner = experiment.dump / ".owner"
+    ours = owner.is_file() and owner.read_text(encoding="utf-8") == f"{experiment.name}/{run_dir.name}"
     for name in model_names(run_dir):
-        if name in ALL_STAGES:
+        if ours and name in ALL_STAGES:
             os.environ["LMDP_RUN_DIR"] = str(run_dir)
             save_probe(Paths(name).work_dir("data") / "dataset" / "val", probes / f"{name}.jsonl")
 
-    own = [n for n in model_names(run_dir) if missing(own_results(run_dir, n), probes)]
-    baselines = EXPERIMENTS / "baselines"
-    others = [m for m in args.models
-              if args.refresh or not (baselines / f"{m.replace('/', '__')}.json").is_file()]
-    tasks = {}
-    need_tasks = others or any(f"{d}_pass@1" not in own_results(run_dir, n) for n in own for d in RULES.datasets)
-    if need_tasks:
-        check_runner(args.runner)  # до загрузки моделей
-        tasks = {name: load_tasks(name, args.max_tasks) for name in RULES.datasets}
+    # свои стадии проходят бенчмарки, только если это включено в их eval.yaml
+    datasets = {n: stage_datasets(experiment.configs, n) for n in model_names(run_dir)}
+    own = {n: own_results(run_dir, n, config.holdout) for n in datasets}
+    own = {n: r for n, r in own.items() if missing(r, sets, probes, datasets[n])}
 
-    for name in own:  # стадии, у которых eval не всё посчитал (запуски до этого патча)
+    # чужие модели: считается только то, чего нет (новые срезы, новые бенчмарки)
+    baselines = keep_root() / "baselines"
+    others = {}
+    for model in config.models:
+        path = baselines / f"{slug(model.name)}.json"
+        results = {} if args.refresh else fresh(read_json(path), config.holdout)
+        wanted = bench.datasets if model.benchmarks else []
+        if missing(results, sets, probes / "-", wanted):
+            others[model.name] = (path, results, wanted)
+
+    needed = {d for n, r in own.items() for d in datasets[n] if f"{d}_pass@1" not in r}
+    needed |= {d for _, r, wanted in others.values() for d in wanted if f"{d}_pass@1" not in r}
+    tasks = {}
+    if needed:
+        check_runner(bench.runner)  # до загрузки моделей
+    for name in {*bench.datasets, *needed}:
+        tasks[name] = load_tasks(name, args.max_tasks) if name in needed else []
+
+    for name, results in own.items():
         model, tokenizer = load_model_package(run_dir / "models" / name, device=device)
-        results = own_results(run_dir, name)
         results["parameters"] = sum(p.numel() for p in model.parameters())
-        if any(f"{s}_bpc_all" not in results for s in SETS):
-            results |= measure_holdout(model, tokenizer, model.context_length, device, holdout)
+        if any(f"{s}_bpc_all" not in results for s in sets):
+            results |= measure_holdout(model, tokenizer, model.context_length, device, texts, config.holdout)
         results |= measure_retention(model, probes, device, skip=set(results))
-        benchmarks(results, greedy_generator(model, tokenizer, device, RULES.max_new_tokens), tasks,
-                   args.runner, run_dir / "comparison", name, run_dir / "manifests" / name / "benchmarks")
-        output = run_dir / "comparison" / f"{name}.json"
+        benchmarks(results, greedy_generator(model, tokenizer, device, bench.max_new_tokens),
+                   {d: tasks[d] for d in datasets[name]}, bench.runner, keep / "comparison", name,
+                   keep / "benchmarks" / name)
+        output = run_dir / "manifests" / "comparison" / f"{name}.json"
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(results, indent=2), encoding="utf-8")
 
-    for name in others:
+    for name, (path, results, wanted) in others.items():
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained(name)
         model = AutoModelForCausalLM.from_pretrained(name).to(device).eval()
-        slug = name.replace("/", "__")
-        results = {"parameters": sum(p.numel() for p in model.parameters())}
-        results |= measure_holdout(model, tokenizer, BASELINE_CONTEXT, device, holdout)
-        benchmarks(results, hf_generator(model, tokenizer, device, RULES.max_new_tokens), tasks,
-                   args.runner, baselines / "answers", slug)
+        results["parameters"] = sum(p.numel() for p in model.parameters())
+        if any(f"{s}_bpc_all" not in results for s in sets):
+            results |= measure_holdout(model, tokenizer, config.context, device, texts, config.holdout)
+        benchmarks(results, hf_generator(model, tokenizer, device, bench.max_new_tokens),
+                   {d: tasks[d] for d in wanted}, bench.runner, baselines / "answers", path.stem)
         if args.max_tasks is None:
             baselines.mkdir(parents=True, exist_ok=True)
-            (baselines / f"{slug}.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+            path.write_text(json.dumps(results, indent=2), encoding="utf-8")
         else:
             print(name, results)
 

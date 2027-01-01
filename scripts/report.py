@@ -1,4 +1,4 @@
-"""python -m scripts.report --experiment code_main --run 1"""
+"""python -m scripts.report --experiment code/main --run 1"""
 import argparse
 
 from lmdp.monitoring.report import write_report

@@ -16,6 +16,24 @@ def _path(env_name: str, default: Path) -> Path:
     return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
 
 
+def experiment_name(experiment_dir: Path) -> str:
+    """Имя эксперимента это путь внутри experiments/: code/main, code/pilot."""
+    try:
+        return experiment_dir.resolve().relative_to(PROJECT_ROOT / "experiments").as_posix()
+    except ValueError:
+        return experiment_dir.name
+
+
+def keep_root() -> Path:
+    """dump/keep: длинные артефакты, которые переживают новый запуск (очистка dump их не трогает)."""
+    return _path("LMDP_DUMP_DIR", PROJECT_ROOT / (get_env_settings().dump or "dump")) / "keep"
+
+
+def keep_dir(run_dir: Path) -> Path:
+    """Артефакты одного запуска: пробы, ответы бенчмарков, аномалии, лог оркестратора."""
+    return keep_root() / experiment_name(run_dir.parent) / run_dir.name
+
+
 class ExperimentPaths:
     """Пути оркестратора: эксперимент и его запуски."""
 
@@ -23,6 +41,7 @@ class ExperimentPaths:
         env = get_env_settings()
         self.root = root
         self.experiment = root / "experiments" / experiment
+        self.name = experiment_name(self.experiment)
         self.configs = self.experiment / "configs"
         self.dump = (root / (env.dump or "dump")).resolve()
         self.cache = (root / (env.cache or "cache")).resolve()
@@ -50,6 +69,15 @@ class Paths:
 
     def work_dir(self, project: str, stage: str | None = None) -> Path:
         return self.dump / (stage or self.stage) / project
+
+    @property
+    def keep(self) -> Path:
+        return keep_dir(self.run)
+
+    @property
+    def tokenizer_manifest(self) -> Path:
+        # токенизатор один на весь запуск, поэтому и манифест не лежит внутри стадии
+        return self.run / "manifests" / "tokenizer_manifest.json"
 
     def manifest(self, project: str) -> Path:
         return self.run / "manifests" / self.stage / f"{project}.json"
@@ -206,4 +234,5 @@ def data_env(stage: str) -> SimpleNamespace:
     if token:
         os.environ.setdefault("HF_TOKEN", token)
     return SimpleNamespace(output_dir=work, logs_dir=work / "logs",
-                           stages_manifests_dir=Paths(stage).data_manifests_dir(), hf_token=token)
+                           stages_manifests_dir=Paths(stage).data_manifests_dir(),
+                           tokenizer_manifest=Paths(stage).tokenizer_manifest, hf_token=token)

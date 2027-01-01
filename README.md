@@ -43,16 +43,16 @@
 
 ## Запуск
 
-    uv run python -m scripts.main --experiment code_main           # новый запуск
-    uv run python -m scripts.main --experiment code_main --run 1   # продолжить запуск 1
+    uv run python -m scripts.main --experiment code/main           # новый запуск
+    uv run python -m scripts.main --experiment code/main --run 1   # продолжить запуск 1
 
 Новый запуск очищает папку `DUMP`, при продолжении выполненные шаги пропускаются.
 
-    uv run python -m scripts.eval.human_check --experiment code_main --stage pt
-    uv run python -m scripts.eval.chat --experiment code_main --stage sft
-    uv run python -m scripts.eval.compare --experiment code_main --run 1
-    uv run mlflow ui --backend-store-uri sqlite:///experiments/mlflow.db
-    uv run python -m scripts.report --experiment code_main --run 1   # всё о запуске в report.md
+    uv run python -m scripts.eval.human_check --experiment code/main --stage pt
+    uv run python -m scripts.eval.chat --experiment code/main --stage sft
+    uv run python -m scripts.eval.compare --experiment code/main --run 1
+    uv run mlflow ui --backend-store-uri sqlite:///experiments/code/main/run_001/mlflow.db
+    uv run python -m scripts.report --experiment code/main --run 1   # обновить README запуска
 
 ## Свой эксперимент
 
@@ -64,10 +64,19 @@
         orchestrator.yaml        какие стадии запускать
         model.yaml, tokenizer.yaml, data.yaml, generate.yaml, benchmarks.yaml
         <стадия>/                data, cleaning, train, eval, prompts
-      run_NNN/                   появляется при запуске
-        configs/                 копия конфигов этого запуска
+      run_NNN/                   появляется при запуске: только итоги
+        README.md                что было в запуске
+        configs/                 копия конфигов
         manifests/<стадия>/      data, train, eval, примеры генерации
+        manifests/comparison/    результаты по стадиям и моделям, comparison.md
         models/<стадия>/         model.safetensors, config.json, токенизатор
+        mlflow.db                графики обучения
+
+Всё объёмное лежит вне результатов:
+
+    dump/<стадия>/               временное: данные и чекпоинты, стирается новым запуском
+    dump/keep/<exp>/run_NNN/     пробы, ответы бенчмарков, аномалии, лог; не стирается
+    cache/                       скачанное: датасеты, модели, независимый набор
 
 ## Устройство кода
 

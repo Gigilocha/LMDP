@@ -37,7 +37,7 @@ def main(stage: str = "pt") -> int:
     root = env.output_dir
     base = env.output_dir
 
-    manifest_path = env.stages_manifests_dir / "tokenizer_manifest.json"
+    manifest_path = env.tokenizer_manifest
     if not manifest_path.exists():
         raise RuntimeError(f"Манифест токенизатора не найден: {manifest_path}")
 

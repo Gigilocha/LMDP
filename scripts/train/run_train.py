@@ -19,6 +19,7 @@ from lmdp.monitoring.manifest import write_final_manifest
 from lmdp.core.losses import STAGE_KIND, build_loss
 from lmdp.core.eval.metrics import LanguageLoss
 from lmdp.monitoring.anomalies import AnomalyLog
+from lmdp.core.train.scaling import resolve_schedule
 from lmdp.monitoring.logger import setup_logger
 from lmdp.settings.device import get_device_info, resolve_device
 from lmdp.core.train.dataloader.align import DPODataset, dpo_collate_fn
@@ -93,6 +94,7 @@ def run_stage(paths, logger):
         source, _ = load_model_package(previous)
         sequence.max_length = max(sequence.max_length, source.context_length)
         inputs["previous_model"] = previous
+        config_hash = f"{config_hash}-from-{paths.prev_stage}"  # другая основа это другое обучение
 
     model = build_model(config.model)
     reference = None
@@ -106,6 +108,12 @@ def run_stage(paths, logger):
 
     optimizer = build_optimizer(config, model)
     train_ds, val_ds, collate = _datasets(stage, data_dir, cfg, tokenizer)
+    # шаги и интервалы, не заданные явно, считаются по объёму данных
+    cfg = config.training = resolve_schedule(cfg, len(train_ds))
+    if cfg.epochs is not None:
+        config_hash = f"{config_hash}-{cfg.max_steps}"  # другой объём данных: старые чекпоинты не годятся
+        logger.info("Расписание: %d шагов, warmup %d, eval каждые %d", cfg.max_steps,
+                    cfg.warmup_steps, cfg.eval_interval)
     if stage == "rlvr":
         check_runners(train_ds + val_ds)  # без Docker падаем сразу, а не посреди обучения
     batch_size = 1 if stage == "rlvr" else cfg.batch_size  # в rlvr батч — это group_size
@@ -121,7 +129,7 @@ def run_stage(paths, logger):
         start_step = last + 1
         logger.info("Продолжаю с шага %d", start_step)
 
-    setup_mlflow(paths.run, stage, config)
+    setup_mlflow(paths.run, stage, config, config_hash)
 
     loss_params = dict(cfg.loss_params or {})
     if STAGE_KIND[stage] != "language":
@@ -142,7 +150,7 @@ def run_stage(paths, logger):
 
     anomalies = None
     if stage in (*TEXT_STAGES, "sft"):
-        anomalies = AnomalyLog(paths.run / "manifests" / stage / "anomalies.jsonl",
+        anomalies = AnomalyLog(paths.keep / "anomalies" / f"{stage}.jsonl",
                                describe_window, cfg.warmup_steps)
 
     def next_batch():
@@ -259,6 +267,8 @@ def run_stage(paths, logger):
 
     metrics = {
         "total_steps": results["total_steps"], "total_tokens": results["total_tokens"],
+        "max_steps": cfg.max_steps, "warmup_steps": cfg.warmup_steps, "eval_interval": cfg.eval_interval,
+        "train_examples": len(train_ds),
         "final_loss": results["final_loss"], "best_val_loss": results["best_val_loss"],
         "averaged_steps": used_steps, "selected": best, "parameters": sum(p.numel() for p in model.parameters()), "val_by_candidate": scores,
     }

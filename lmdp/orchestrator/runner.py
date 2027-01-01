@@ -10,7 +10,7 @@ import yaml
 from lmdp.monitoring.manifest import Manifest
 from lmdp.orchestrator.lock import run_lock
 from lmdp.settings.load import config_files
-from lmdp.settings.paths import ALL_STAGES as STAGES, ExperimentPaths
+from lmdp.settings.paths import ALL_STAGES as STAGES, ExperimentPaths, experiment_name
 
 # шаг -> модуль, который запускается отдельным процессом
 PROJECTS = {
@@ -49,16 +49,19 @@ def is_done(manifest: Manifest | None, project: str, stage: str, expected_hash: 
 def prepare_dump(paths: ExperimentPaths, run_name: str, resume: bool) -> None:
     """Новый запуск начинает с пустого dump; продолжить можно только свой."""
     owner = paths.dump / ".owner"
-    key = f"{paths.experiment.name}/{run_name}"
+    key = f"{experiment_name(paths.experiment)}/{run_name}"
     if resume:
         if not owner.exists() or owner.read_text(encoding="utf-8") != key:
             raise RuntimeError(f"В dump лежат данные другого запуска, продолжить {key} нельзя")
         return
     # DUMP задаётся в .env: чужую непустую папку не удаляем
-    if paths.dump.exists() and any(paths.dump.iterdir()) and not owner.exists():
+    foreign = paths.dump.exists() and any(item.name != "keep" for item in paths.dump.iterdir())
+    if foreign and not owner.exists():
         raise RuntimeError(f"{paths.dump} не пустая и создана не оркестратором, удалять не буду")
-    shutil.rmtree(paths.dump, ignore_errors=True)
-    paths.dump.mkdir(parents=True)
+    paths.dump.mkdir(parents=True, exist_ok=True)
+    for item in paths.dump.iterdir():
+        if item.name != "keep":  # keep переживает новые запуски
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
     owner.write_text(key, encoding="utf-8")
 
 
@@ -91,7 +94,10 @@ def _run(paths: ExperimentPaths, number: int, logger, resume: bool, only_stage: 
             if not dirty and is_done(read_manifest(manifest_path), project, stage, expected):
                 logger.info("%s/%s: уже выполнен, пропуск", stage, project)
                 continue
-            dirty = True
+            # eval ничего не передаёт дальше: его повтор не должен переобучать следующие стадии
+            dirty = dirty or project != "eval"
+            if project == "train":  # модель будет новой, старые результаты сравнения к ней не относятся
+                (run_dir / "manifests" / "comparison" / f"{stage}.json").unlink(missing_ok=True)
             manifest_path.unlink(missing_ok=True)
 
             env = os.environ | {

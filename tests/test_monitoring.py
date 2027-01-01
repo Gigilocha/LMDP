@@ -35,7 +35,7 @@ def test_sft_config_of_main_experiment_loads(monkeypatch):
     from lmdp.settings.load import get_config
     from lmdp.settings.paths import PROJECT_ROOT
 
-    monkeypatch.setenv("LMDP_CONFIG_DIR", str(PROJECT_ROOT / "experiments/code_main/configs"))
+    monkeypatch.setenv("LMDP_CONFIG_DIR", str(PROJECT_ROOT / "experiments/code/main/configs"))
     get_config.cache_clear()
     config = get_config("sft")
     get_config.cache_clear()

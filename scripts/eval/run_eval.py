@@ -9,6 +9,7 @@ from lmdp.core.eval.benchmarks.code_bench import load_tasks, run_code_benchmark
 from lmdp.core.eval.generator import greedy_generator
 from lmdp.core.eval.sandbox import check_runner
 from lmdp.core.eval.holdout import measure_holdout
+from lmdp.settings.configs.comparison import load_comparison
 from lmdp.core.generate.engine import generate_text
 from lmdp.monitoring.manifest import write_final_manifest
 from lmdp.monitoring.logger import setup_logger
@@ -45,7 +46,7 @@ def run_code(paths, model, tokenizer, rule, device, metrics, skipped, logger) ->
     try:
         check_runner(rule.runner)
         generate = greedy_generator(model, tokenizer, device, rule.max_new_tokens)
-        folder = paths.run / "manifests" / paths.stage / "benchmarks"
+        folder = paths.keep / "benchmarks" / paths.stage
         for name in rule.datasets:
             result = run_code_benchmark(generate, load_tasks(name, rule.max_tasks), rule.runner,
                                         folder / f"{name}.jsonl", name)
@@ -62,7 +63,6 @@ def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
     from lmdp.settings.load import load_eval_config
     from lmdp.core.eval.metrics import compute_perplexity, measure_retention, save_probe
     from lmdp.core.eval import tasks
-    from lmdp.monitoring.telemetry import TelemetryCollector, TelemetryConfig
     from lmdp.core.model.loader import load_model_package
 
     config = load_eval_config(paths)
@@ -103,18 +103,18 @@ def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
         outputs["samples"] = write_samples(paths, model, tokenizer, config, device)
         logger.info("Примеры генерации: %s", outputs["samples"])
 
-    if tokenizer is not None:
+    if rules.holdout.enabled and tokenizer is not None:
         try:  # без сети эти метрики пропускаются, остальные не теряются
             metrics |= measure_holdout(model, tokenizer, model.context_length, device,
-                                       paths.run.parent.parent / "holdout")
+                                       paths.cache / "holdout", load_comparison(paths.configs).holdout)
         except Exception as error:
             logger.exception("Независимый набор не посчитан")
             skipped.append(f"holdout: {error}")
 
-    # забывание: эта модель на пробах своей и всех прошлых стадий
-    probes = paths.run / "probes"
-    save_probe(val, probes / f"{paths.stage}.jsonl")
-    metrics |= measure_retention(model, probes, device)
+    # проба сохраняется всегда: она понадобится следующим стадиям
+    save_probe(val, paths.keep / "probes" / f"{paths.stage}.jsonl")
+    if rules.retention.enabled:
+        metrics |= measure_retention(model, paths.keep / "probes", device)
 
     if rules.code_benchmark.enabled:
         run_code(paths, model, tokenizer, rules.code_benchmark, device, metrics, skipped, logger)
@@ -137,26 +137,17 @@ def evaluate(paths: Paths, logger) -> tuple[dict, dict]:
     rule = getattr(rules, "preference_accuracy", None)
     if rule is not None and rule.enabled:
         pairs = val / "preferences.parquet"
-        value = tasks.preference_accuracy(model, tokenizer, pairs, 500, device) if pairs.exists() else None
+        value = tasks.preference_accuracy(model, tokenizer, pairs, rules.preference_accuracy.max_pairs, device) if pairs.exists() else None
         if value is None:
             skipped.append("preference_accuracy: на этой стадии нет пар")
         else:
             metrics["preference_accuracy"] = value
 
-    if (val / "tasks.parquet").exists():
-        value = tasks.verifiable_accuracy(model, tokenizer, val / "tasks.parquet", 200, max_new, device)
+    rule = getattr(rules, "verifiable_accuracy", None)
+    if rule is not None and rule.enabled and (val / "tasks.parquet").exists():
+        value = tasks.verifiable_accuracy(model, tokenizer, val / "tasks.parquet", rule.max_tasks, max_new, device)
         if value is not None:
             metrics["verifiable_accuracy"] = value
-
-    if rules.occupancy.enabled:
-        telemetry = TelemetryCollector(
-            TelemetryConfig(memory_probe=rules.occupancy.memory_probe), stage=paths.stage)
-        telemetry.stage_start()
-        for i in range(rules.occupancy.num_prompts):
-            with telemetry.request(f"req_{i}", prompt_tokens=10, task_type="generate") as handle:
-                generate_text(model, tokenizer, "Москва — это", config.generate,
-                              device=device, telemetry_handle=handle)
-        metrics["efficiency"] = telemetry.finish()
 
     for note in skipped:
         logger.warning("Пропущено: %s", note)

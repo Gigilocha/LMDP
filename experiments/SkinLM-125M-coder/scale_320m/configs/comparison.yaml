@@ -1,0 +1,36 @@
+# С кем, на чём и по каким метрикам сравнивать. Свои стадии берутся из models/ запуска сами
+models:
+  - {name: HuggingFaceTB/SmolLM2-135M}
+  - {name: gpt2, benchmarks: false}
+  - {name: ai-forever/rugpt3small_based_on_gpt2, benchmarks: false}
+
+context: 1024          # окно чужих моделей при подсчёте bits/char
+forgetting: true       # таблица забывания между стадиями
+
+benchmarks:            # для чужих моделей; свои стадии решают это в своём eval.yaml
+  datasets: [humaneval, mbpp]
+  max_new_tokens: 256
+  runner: docker
+
+holdout:
+  # независимые тексты: не брать то, на чём учится любая стадия
+  sources:
+    - {language: code, path: openai/openai_humaneval, fields: [prompt, canonical_solution]}
+    - {language: code, path: google-research-datasets/mbpp, name: sanitized, fields: [code]}
+    - {language: ru, path: IlyaGusev/gazeta, revision: refs/convert/parquet, fields: [text]}
+    - {language: en, path: abisee/cnn_dailymail, name: 3.0.0, fields: [article]}
+  # срезы: каждый даёт метрики <имя>_bpc_<язык> и <имя>_bpc_all
+  sets:
+    holdout: {min_chars: 1, max_chars: 1000, per_source: 200, languages: [code, ru, en]}
+    long: {min_chars: 3000, max_chars: 4000, per_source: 100, languages: [ru, en]}
+
+metrics:               # строки таблицы; best: min | max | none
+  - {key: holdout_bpc_code, title: "bits/char, код"}
+  - {key: holdout_bpc_ru, title: "bits/char, ru"}
+  - {key: holdout_bpc_en, title: "bits/char, en"}
+  - {key: holdout_bpc_all, title: "bits/char, всё"}
+  - {key: long_bpc_ru, title: "bits/char, длинные ru"}
+  - {key: long_bpc_en, title: "bits/char, длинные en"}
+  - {key: "humaneval_pass@1", title: HumanEval pass@1, best: max}
+  - {key: "mbpp_pass@1", title: MBPP pass@1, best: max}
+  - {key: parameters, title: параметров, best: none}
